@@ -1,14 +1,32 @@
 """One durable incremental safety copy per source project; verified retirement only."""
-import copy, hashlib, uuid
+import copy, hashlib, os, re, uuid
 
 
 def _generated(doc):
  return [node for node in doc.get('nodes',[]) if node.get('provenance')!='source-reference']
 
+def is_checkpoint(ident):
+ return isinstance(ident,str) and re.fullmatch(r'generation-source-[a-f0-9]{64}|generation-[a-f0-9]{32}',ident) is not None
+
+
+def _checkpoint_store(main):
+ from runtime import STATE
+ from local_project_store import LocalProjectStore
+ directory=os.path.normcase(str(main.root.resolve()))
+ key=hashlib.sha256(directory.encode()).hexdigest()
+ return LocalProjectStore(STATE/'generation-checkpoints'/key)
+
+
+def read_checkpoint(main,ident):
+ if not is_checkpoint(ident):raise FileNotFoundError
+ try:return _checkpoint_store(main).get(ident,wire=True)
+ except FileNotFoundError:return main.get(ident,wire=True)
+
 
 class GenerationRecovery:
- def __init__(self,store,title,project_id=None):
-  self.store=store
+ def __init__(self,store,title,project_id=None,job_id=None):
+  self.store=_checkpoint_store(store)
+  self.job_id=job_id
   self.source_id=project_id if isinstance(project_id,str) and project_id else None
   self.ident='generation-source-'+hashlib.sha256(self.source_id.encode()).hexdigest() if self.source_id else 'generation-'+uuid.uuid4().hex
   self.title=str(title)[:140]+' · 生成恢复'
@@ -31,7 +49,7 @@ class GenerationRecovery:
    groups={group['id']:copy.deepcopy(group) for group in previous['doc'].get('groups',[])} if previous else {}
    groups.update({group['id']:copy.deepcopy(group) for group in scene.get('groups',[])})
    if groups:doc['groups']=list(groups.values())
-   doc['_generationRecovery']={'version':2,'sourceProjectId':self.source_id,'completedLayers':len(nodes),'complete':not scene.get('_partial',False)}
+   doc['_generationRecovery']={'version':2,'sourceProjectId':self.source_id,'completedLayers':len(nodes),'complete':not scene.get('_partial',False),'jobId':self.job_id}
    doc['nodes']=[{'id':'source-'+self.ident,'type':'image','name':'原图 · 对照（锁定）','src':scene['source'],'x':0,'y':0,'width':scene['width'],'height':scene['height'],'locked':True,'hidden':True,'visible':False,'provenance':'source-reference'},*nodes.values()]
    meta=self.store.save(self.ident,{'id':self.ident,'kind':'image','title':self.title,'saveMode':'saved','doc':doc},previous['persistedVersion'] if previous else None)
    scene['_generationRecoveryId']=self.ident;scene['_generationRecoveryVersion']=meta['persistedVersion']
@@ -41,9 +59,13 @@ class GenerationRecovery:
 def retire_saved_recovery(store,project_id):
  """Retry retirement after an explicit durable main save, not only task callbacks."""
  recovery_id='generation-source-'+hashlib.sha256(project_id.encode()).hexdigest()
- try:recovery=store.get(recovery_id)
- except FileNotFoundError:return {'deleted':False,'retained':False}
- return acknowledge(store,project_id,recovery_id,recovery.get('persistedVersion'))
+ answer={'deleted':False,'retained':False}
+ for checkpoints in (_checkpoint_store(store),store):
+  try:recovery=checkpoints.get(recovery_id)
+  except FileNotFoundError:continue
+  result=acknowledge(store,project_id,recovery_id,recovery.get('persistedVersion'))
+  answer={key:flag or result[key] for key,flag in answer.items()}
+ return answer
 
 def acknowledge(store,project_id,recovery_id,expected_version):
  """Client assertions are insufficient: re-read durable main and CAS safety copy."""
@@ -52,10 +74,15 @@ def acknowledge(store,project_id,recovery_id,expected_version):
  expected_id='generation-source-'+hashlib.sha256(project_id.encode()).hexdigest()
  if recovery_id!=expected_id:return retained # Never delete historical/random recovery projects.
  with store.lock:
-  try:recovery=store.get(recovery_id);main=store.get(project_id)
+  try:main=store.get(project_id)
   except FileNotFoundError:return retained
+  for checkpoints in (_checkpoint_store(store),store):
+   try:recovery=checkpoints.get(recovery_id)
+   except FileNotFoundError:continue
+   if recovery.get('persistedVersion')==expected_version:break
+  else:return retained
   info=recovery['doc'].get('_generationRecovery',{})
-  if info.get('version')!=2 or info.get('sourceProjectId')!=project_id or recovery.get('persistedVersion')!=expected_version:return retained
+  if info.get('version')!=2 or info.get('sourceProjectId')!=project_id:return retained
   doc=main.get('doc',{})
   if doc.get('_generationStages',{}).get('blocked'):return retained
   nodes={node.get('id'):node for node in doc.get('nodes',[])}
@@ -76,5 +103,5 @@ def acknowledge(store,project_id,recovery_id,expected_version):
    token=node.get('_generationPlanToken')
    if not isinstance(token,str) or not token or saved.get('_generationPlanToken')!=token:return retained
    if not any(isinstance(original,dict) and original.get('id')==node.get('id') and original.get('_generationPlanToken')==token and content_matches(original,node) for original in originals):return retained
-  store.delete(recovery_id,expected_version)
+  checkpoints.delete(recovery_id,expected_version)
   return {'deleted':True,'retained':False}

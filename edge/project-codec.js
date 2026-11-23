@@ -2,6 +2,9 @@
 (()=>{
  'use strict';
  const MiB=1024*1024,LIMITS=Object.freeze({uniqueImageBytes:256*MiB,metadataBytes:16*MiB,logicalBytes:1024*MiB,fileBytes:276*MiB,imageBytes:36000000,imageCount:4096,items:1000000,depth:40}),IMAGE_KEYS=new Set(['image','original','src','source','originalSource','comparisonSource','bindingSource']);
+ const interactionFormat='shijie-interaction-project';
+ const isInteraction=doc=>doc?._interactionWorkspace===true||
+  (doc?._interactionProject?.version===1&&Array.isArray(doc._interactionProject.behaviors));
  const utf8=value=>/^[\x00-\x7f]*$/.test(value)?value.length:new TextEncoder().encode(value).byteLength;
  const jsonBytes=value=>utf8(JSON.stringify(value));
  const fail=message=>{throw Error(message)};
@@ -34,13 +37,13 @@
  }
  function encode(doc){const packed=transform(doc);return {format:'shijie-project',version:1,doc:packed.result,images:packed.images}}
  function decode(value){
-  if(value?.format==='shijie-project'){
-   if(value.version!==1||!Array.isArray(value.images)||Object.keys(value).sort().join(',')!=='doc,format,images,version'||!value.doc||typeof value.doc!=='object')fail('工程文件格式或版本不支持。');return transform(value.doc,value.images).result;
+  if(value?.format==='shijie-project'||value?.format===interactionFormat){
+   if(value.version!==1||!Array.isArray(value.images)||Object.keys(value).sort().join(',')!=='doc,format,images,version'||!value.doc||typeof value.doc!=='object')fail('工程文件格式或版本不支持。');const doc=transform(value.doc,value.images).result;if(value.format===interactionFormat&&!isInteraction(doc))fail('交互工程缺少交互文档标识。');return doc;
   }
   // The same accounting validates legacy documents without converting their data.
   const packed=transform(value);return transform(packed.result,packed.images).result;
  }
- function stringify(doc){const packed=transform(doc);if(packed.logical<=4*MiB)return JSON.stringify(doc);if(packed.metadata+packed.encodedImageBytes+packed.images.length+128>LIMITS.fileBytes)fail('去重工程文件超过276MiB容量限制。');return JSON.stringify({format:'shijie-project',version:1,doc:packed.result,images:packed.images})}
+ function stringify(doc,format='shijie-project'){const packed=transform(doc);if(format==='shijie-project'&&packed.logical<=4*MiB)return JSON.stringify(doc);if(packed.metadata+packed.encodedImageBytes+packed.images.length+128>LIMITS.fileBytes)fail('去重工程文件超过276MiB容量限制。');return JSON.stringify({format,version:1,doc:packed.result,images:packed.images})}
  function fileLimit(){fail('工程文件超过276MiB容量限制；请先从新版导出去重工程文件，再导入。')}
  function parse(text){if(typeof text!=='string')fail('工程文件内容无效。');if(text.length>LIMITS.fileBytes||utf8(text)>LIMITS.fileBytes)fileLimit();let value;try{value=JSON.parse(text.charCodeAt(0)===0xfeff?text.slice(1):text)}catch(_){fail('工程文件不是有效JSON。')}return decode(value)}
  async function readFile(file){
@@ -58,11 +61,12 @@
   if(!record||typeof header.id!=='string'||record.id!==header.id)fail('本地工程标识不匹配，原文件已保留。');
   const doc=record.legacyOriginal?.doc||record.doc;
   if(!doc||typeof doc!=='object'||Array.isArray(doc))fail('本地工程缺少有效文档。');
+  if(header.kind==='interaction'&&!isInteraction(doc))fail('交互工程缺少交互文档标识。');
   return doc;
  }
  // History serializes only structure. Immutable image strings remain shared
  // between snapshots; dropping an undo step releases its resource references.
  function snapshot(doc){const packed=encode(doc);return {format:'shijie-history',json:JSON.stringify(packed.doc),images:packed.images}}
  function restoreSnapshot(value){if(typeof value==='string')return JSON.parse(value);if(value?.format!=='shijie-history')fail('历史快照无效。');return decode({format:'shijie-project',version:1,doc:JSON.parse(value.json),images:value.images})}
- window.ShijieProjectCodec={LIMITS,encode,decode,stringify,parse,readFile,snapshot,restoreSnapshot};
+ window.ShijieProjectCodec={LIMITS,encode,decode,stringify,isInteraction,stringifyInteraction:doc=>stringify(doc,interactionFormat),parse,readFile,snapshot,restoreSnapshot};
 })();

@@ -1,6 +1,7 @@
 /* Shared geometry, local project library and selected-layer exports. */
 window.StudioBase=(()=>{
  const clone=v=>structuredClone(v),id=()=>crypto.randomUUID();
+ const projectKind=(kind,doc)=>kind==='image'&&window.ShijieProjectCodec?.isInteraction(doc)?'interaction':kind;
  function rebindProjectId(doc,next){
   const previous=doc._projectId,seen=new Set();
   function walk(value){if(!value||typeof value!=='object'||seen.has(value))return;seen.add(value);for(const key of Object.keys(value)){if((key==='projectId'||key==='_projectId')&&value[key]===previous)value[key]=next;else walk(value[key])}}
@@ -79,7 +80,7 @@ window.StudioBase=(()=>{
    try{
     const latest=await library.readLatest(doc),known=projectOrigins.get(key);
     if(latest.directory!==origin.directory||latest.version!==origin.version||known?.directory!==origin.directory||known?.version!==origin.version)return false;
-    persisted.set(key,{id:key,kind:doc.format==='shijie-scene'?'image':'web',source:'local-disk',persistedVersion:latest.version,doc:clone(latest.doc)});return true;
+    persisted.set(key,{id:key,kind:projectKind(doc.format==='shijie-scene'?'image':'web',doc),source:'local-disk',persistedVersion:latest.version,doc:clone(latest.doc)});return true;
    }catch{return false}
   },
   async readLatest(doc){
@@ -108,7 +109,48 @@ window.StudioBase=(()=>{
    });writeQueue=task;return task;
   },
   async list(){await restoreSaved();await Promise.all([localProjects(true).catch(()=>{}),deliveries()]);return [...memory.values()].map(p=>{if(!localWeb)return clone(p);const {doc,...meta}=p;return clone(meta)})},
-  async get(key){await restoreSaved();try{await localProjects()}catch(e){if(!memory.has(key))throw e}let entry=memory.get(key);if(!entry&&!hidden.has(key)){await deliveries();entry=memory.get(key)}if(entry?.source==='local-disk'&&!entry.doc){try{const epoch=directoryEpoch,directory=activeDirectory,result=await ShijieSmartSplit.savedProject(key,directory);if(epoch!==directoryEpoch||directory!==activeDirectory||result.directory&&result.directory!==directory)throw Error('工程目录已切换，请刷新列表后重试');entry={...result.project,source:'local-disk'};if(!entry.doc)throw Error('工程正文无效');memory.set(key,entry);persisted.set(key,entry)}catch(e){throw localError(e)}}if(localWeb&&entry?.source==='local-disk'){projectOrigins.set(key,{projectId:key,directory:activeDirectory,version:entry.persistedVersion});unknownOrigins.delete(key)}if(entry?.source==='delivery'&&!entry.doc){const doc=await ShijieSmartSplit.project(key);entry={...entry,doc:clone(doc)};memory.set(key,entry)}return entry?clone(entry):undefined},
+  async linkedInteraction(source){
+   const canonical=(source.title||'未命名工程')+' · 交互制作';
+   await restoreSaved();await localProjects(true);
+   const candidates=[...memory.values()].filter(entry=>entry.kind==='interaction');
+   candidates.sort((a,b)=>Number(b.title===canonical)-Number(a.title===canonical)||(b.updated||0)-(a.updated||0));
+   for(const candidate of candidates){
+    const match=await library.get(candidate.id,{interactionSourceId:source._projectId});
+    if(match?.doc)return match;
+   }
+  },
+  async get(key,{interactionSourceId,refresh=false}={}){
+   await restoreSaved();
+   try{await localProjects(refresh)}catch(e){if(refresh||!memory.has(key))throw e}
+   let entry=memory.get(key);
+   if(!entry&&!hidden.has(key)){await deliveries();entry=memory.get(key)}
+   const matches=project=>!interactionSourceId||project?.doc?._interactionSourceProject?.id===interactionSourceId;
+   if(entry?.source==='local-disk'&&!entry.doc){
+    if(interactionSourceId&&entry.interactionSourceId!==undefined&&entry.interactionSourceId!==interactionSourceId)return;
+    try{
+     const epoch=directoryEpoch,directory=activeDirectory,metadata=entry,result=await ShijieSmartSplit.savedProject(key,directory);
+     if(epoch!==directoryEpoch||directory!==activeDirectory||result.directory&&result.directory!==directory)throw Error('工程目录已切换，请刷新列表后重试');
+     entry={...result.project,source:'local-disk'};
+     if(!entry.doc)throw Error('工程正文无效');
+     if(!matches(entry)){
+      if(memory.get(key)===metadata&&metadata.persistedVersion===entry.persistedVersion)
+       memory.set(key,{...metadata,interactionSourceId:entry.doc._interactionSourceProject?.id||null});
+      return;
+     }
+     memory.set(key,entry);persisted.set(key,entry);
+    }catch(e){throw localError(e)}
+   }
+   if(!matches(entry))return;
+   if(localWeb&&entry?.source==='local-disk'){
+    projectOrigins.set(key,{projectId:key,directory:activeDirectory,version:entry.persistedVersion});
+    unknownOrigins.delete(key);
+   }
+   if(entry?.source==='delivery'&&!entry.doc){
+    const doc=await ShijieSmartSplit.project(key);
+    entry={...entry,doc:clone(doc)};memory.set(key,entry);
+   }
+   return entry?clone(entry):undefined;
+  },
   async update(key,change){const previous=await library.get(key),value=change(previous);if(value)return library.put(value.doc,value.kind,{manual:true})},
   hasSaved(key){return persisted.has(key)||memory.get(key)?.source==='delivery'||memory.get(key)?.source==='local-disk'},
   isDirty(doc){const saved=persisted.get(doc?._projectId);return !!doc&&(!saved||!sameDoc(doc,saved.doc))},
@@ -116,11 +158,11 @@ window.StudioBase=(()=>{
    // Only explicit saves and named checkpoint events may allocate covers and write files.
    if(options.manual!==true&&options.checkpoint!==true)return Promise.resolve(undefined);
    const writeAuthorization=options.manual===true&&window.SHIJIE?.sharedCodex&&window.ShijieBrowserProjects?.authorizeWrite?window.ShijieBrowserProjects.authorizeWrite():Promise.resolve();writeAuthorization.catch(()=>{});
-   if(!doc._projectId)doc._projectId=id();const requestedDirectory=activeDirectory,snapshot=clone(doc),key=doc._projectId,entry={id:key,kind,title:snapshot.title||'未命名工程',updated:Date.now(),sequence:++sequence,revision:id(),doc:snapshot,saveMode:'saved',savedAt:Date.now()};
+   if(!doc._projectId)doc._projectId=id();const requestedDirectory=activeDirectory,snapshot=clone(doc),key=doc._projectId,entry={id:key,kind:projectKind(kind,snapshot),title:snapshot.title||'未命名工程',updated:Date.now(),sequence:++sequence,revision:id(),doc:snapshot,saveMode:'saved',savedAt:Date.now()};
    const task=writeQueue.catch(()=>{}).then(async()=>{
     await writeAuthorization;
     const alreadySaved=persisted.get(key);if(options.checkpoint===true&&options.manual!==true&&alreadySaved?.doc&&sameDoc(snapshot,alreadySaved.doc))return clone(alreadySaved);
-    await prepareSaveCover(entry,kind,options,alreadySaved);
+    await prepareSaveCover(entry,entry.kind,options,alreadySaved);
     await restoreSaved();let saved;if(localWeb){try{await localProjects();if(requestedDirectory&&requestedDirectory!==activeDirectory)throw Error('工程目录已切换，请确认保存目录后重试');const confirmed=options.confirmedOrigin;if(!confirmed&&unknownOrigins.has(key))throw Error('缺少原保存版本，请另存副本或重新打开工程');if(confirmed&&(confirmed.projectId!==key||confirmed.directory!==activeDirectory||typeof confirmed.version!=='string'||!confirmed.version))throw Error('确认的工程或目录版本无效，请重新打开工程核对');const previous=persisted.get(key),origin=projectOrigins.get(key);if(!confirmed&&origin&&origin.directory!==activeDirectory)throw Error('工程目录已切换');const version=confirmed?confirmed.version:origin?.directory===activeDirectory?origin.version:(previous?.source==='local-disk'?previous.persistedVersion:null),result=await saveCurrentSnapshot(entry,requestedDirectory||activeDirectory,version,previous);if(!result.project?.persistedVersion)throw Error('磁盘未返回保存确认');saved={...entry,...result.project,source:'local-disk'}}catch(e){throw localError(e)}}else saved=await ShijieSession.saveManual(entry,expectedVersion(key));
     if(localWeb&&saved.source==='local-disk'){projectOrigins.set(key,{projectId:key,directory:activeDirectory,version:saved.persistedVersion});unknownOrigins.delete(key)}retired.delete(key);persisted.set(key,saved);hidden.delete(key);memory.set(key,saved);return clone(saved);
    });writeQueue=task;return task;
@@ -158,5 +200,5 @@ window.StudioBase=(()=>{
   function layer(n){let body;if(n.children)body=n.children.map(layer).join('');else if(n.text){const t=n.text,st=t.style||{};function attributes(style){const font=style.font?.name||'Arial',family=/MicrosoftYaHei/.test(font)?'Microsoft YaHei':/ArialNarrow/i.test(font)?'Arial Narrow':/Impact/i.test(font)?'Impact':/Haettenschweiler/i.test(font)?'Haettenschweiler':/Arial/.test(font)?'Arial':/TimesNewRoman/.test(font)?'Times New Roman':/SegoeUIEmoji/.test(font)?'Segoe UI Emoji':/SegoeUISymbol/.test(font)?'Segoe UI Symbol':/SegoeUI/.test(font)?'Segoe UI':font;return 'font-family="'+escape(family)+'" font-size="'+(style.fontSize||14)+'" font-weight="'+(/Bold/.test(font)||style.fauxBold?700:400)+'" font-style="'+(/Italic/.test(font)||style.fauxItalic?'italic':'normal')+'" letter-spacing="'+(style.tracking||0)*(style.fontSize||14)/1000+'"';}let content=escape(t.text);if(t.styleRuns?.length){let offset=0;content=t.styleRuns.map(r=>{const text=t.text.slice(offset,offset+r.length);offset+=r.length;return '<tspan '+attributes({...st,...r.style})+'>'+escape(text)+'</tspan>'}).join('');}body='<text transform="matrix('+(t.transform||[1,0,0,1,n.left,n.top]).join(' ')+')" '+attributes(st)+' text-decoration="'+[st.underline?'underline':'',st.strikethrough?'line-through':''].filter(Boolean).join(' ')+'" fill="'+rgb(st.fillColor)+'" xml:space="preserve">'+content+'</text>';body=clips(body,n.vectorMask?.paths||[])} else if(n.vectorFill||n.vectorStroke){const paths=n.vectorMask?.paths||[],base=paths.filter(p=>p.operation!=='intersect'),inter=paths.filter(p=>p.operation==='intersect');if(n.vectorStroke?.strokeEnabled){const s=n.vectorStroke;body=`<path d="${base.map(path).join(' ')}" fill="none" stroke="${rgb(s.content?.color)}" stroke-width="${s.lineWidth?.value||1}" stroke-linecap="${s.lineCapType||'butt'}" stroke-linejoin="${s.lineJoinType||'miter'}"/>`}else{const key='mask-'+(++seq);defs.push(`<mask id="${key}" maskUnits="userSpaceOnUse" x="0" y="0" width="${w}" height="${h}"><rect width="${w}" height="${h}" fill="black"/>${base.map(p=>`<path d="${path(p)}" fill="${p.operation==='subtract'?'black':'white'}" fill-rule="${p.fillRule==='even-odd'?'evenodd':'nonzero'}"/>`).join('')}</mask>`);body=`<rect width="${w}" height="${h}" fill="${rgb(n.vectorFill?.color)}" mask="url(#${key})"/>`}body=clips(body,inter)}else if(n.canvas)body=`<image x="${n.left||0}" y="${n.top||0}" width="${n.canvas.width}" height="${n.canvas.height}" href="${n.canvas.toDataURL('image/png')}"/>`;else body='';return `<g opacity="${n.opacity??1}" data-name="${escape(n.name)}">${body}</g>`}
   const body=render.psd.children.map(layer).join('');return `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}"><defs>${defs.join('')}</defs>${body}</svg>`;
  }
- return {clone,id,prepareSaveCover,saveCurrentSnapshot,rebindProjectId,prepareImportedProject,bounds,overlap,escape,library,snap,renderedSVG,recoveryTime,splitBaseline};
+ return {clone,id,projectKind,prepareSaveCover,saveCurrentSnapshot,rebindProjectId,prepareImportedProject,bounds,overlap,escape,library,snap,renderedSVG,recoveryTime,splitBaseline};
 })();

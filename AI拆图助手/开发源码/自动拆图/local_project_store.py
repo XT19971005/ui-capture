@@ -1,14 +1,48 @@
 """Explicit saves only: atomic project files, bounded deduplicated bodies, cheap lists."""
-import base64, gzip, hashlib, io, json, os, re, tempfile, threading, time, uuid, zlib
+import base64, codecs, gzip, hashlib, io, json, os, re, tempfile, threading, time, uuid, zlib
 from pathlib import Path
 from image_wire import decode_job, measure, IMAGE_FIELDS, MAX_HTTP_BYTES, MAX_IMAGES
 
 HEADER_LIMIT=65536
 PROJECT_EXTENSION='.aisplit-project'
+INTERACTION_PROJECT_EXTENSION='.aiinteraction-project'
 LEGACY_PROJECT_EXTENSION='.shijie-project'
 _STORE_LOCKS={}
 _STORE_LOCKS_GUARD=threading.Lock()
 class ProjectConflict(ValueError):pass
+
+
+def project_kind(kind,doc):
+ if kind!='image' or not isinstance(doc,dict):return kind
+ plan=doc.get('_interactionProject')
+ if doc.get('_interactionWorkspace') is True or isinstance(plan,dict) and type(plan.get('version')) is int and plan['version']==1 and isinstance(plan.get('behaviors'),list):
+  return 'interaction'
+ return 'image'
+
+
+def legacy_project_kind(stream):
+ # The packed job precedes the image table. Inspect the document without
+ # loading or decoding image bytes into the library listing.
+ with gzip.GzipFile(fileobj=stream,mode='rb') as body:
+  utf8=codecs.getincrementaldecoder('utf-8')()
+  decoder=json.JSONDecoder()
+  text='';received=0;job_start=None
+  while received<MAX_HTTP_BYTES:
+   chunk=body.read(min(max(16384,received),MAX_HTTP_BYTES-received))
+   if not chunk:return 'image'
+   received+=len(chunk);text+=utf8.decode(chunk)
+   if job_start is None:
+    start=len(text)-len(text.lstrip())
+    if re.match(r'\{\s*"wireFormat"',text[start:]):
+     marker=re.search(r'"job"\s*:\s*',text)
+     if not marker:continue
+     job_start=marker.end()
+    else:job_start=start
+   try:record,_=decoder.raw_decode(text,job_start)
+   except json.JSONDecodeError:continue
+   return project_kind('image',record.get('doc')) if isinstance(record,dict) else 'image'
+ return 'image'
+
 
 def _windows_replace_is_locked(source, destination):
  # MoveFileEx may report access denied (5) for a reader denying DELETE sharing.
@@ -96,6 +130,7 @@ def pack_record(record):
 class LocalProjectStore:
  def __init__(self,root):
   self.root=Path(root)
+  self._legacy_kinds={}
   with _STORE_LOCKS_GUARD:self.lock=_STORE_LOCKS.setdefault(os.path.normcase(str(self.root.resolve())),threading.RLock())
  def _legacy_path(self,ident):
   if not isinstance(ident,str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,160}',ident):raise ValueError('工程标识无效')
@@ -105,7 +140,7 @@ class LocalProjectStore:
  def _entries(self):
   if not self.root.exists():return
   for path in self.root.iterdir():
-   if path.suffix.lower() not in (PROJECT_EXTENSION,LEGACY_PROJECT_EXTENSION):continue
+   if path.suffix.lower() not in (PROJECT_EXTENSION,INTERACTION_PROJECT_EXTENSION,LEGACY_PROJECT_EXTENSION):continue
    if path.is_symlink() or path.resolve().parent!=self.root.resolve():continue
    try:
     with path.open('rb') as stream:meta=self._header(stream)
@@ -116,13 +151,14 @@ class LocalProjectStore:
   legacy=self._legacy_path(ident)
   matches=[(p,m) for p,m in self._entries() if m['id']==ident]
   return max(matches,key=lambda pair:(pair[1]['updated'],pair[0].name))[0] if matches else legacy
- def _destination(self,title,current,rename_legacy=False):
-  if current.exists() and current.suffix.lower()==LEGACY_PROJECT_EXTENSION and not rename_legacy:return current
+ def _destination(self,title,current,rename_legacy=False,kind='image'):
+  extension=INTERACTION_PROJECT_EXTENSION if kind=='interaction' else PROJECT_EXTENSION
+  if kind!='interaction' and current.exists() and current.suffix.lower()==LEGACY_PROJECT_EXTENSION and not rename_legacy:return current
   name=re.sub(r'[<>:"/\\|?*\x00-\x1f]','_',title).strip(' .')[:80].rstrip(' .') or '未命名工程'
   if re.fullmatch(r'(?i:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])',name.split('.')[0].rstrip(' ')):name='工程_'+name
   index=1
   while True:
-   path=self.root/(name+('' if index==1 else f'（{index}）')+PROJECT_EXTENSION)
+   path=self.root/(name+('' if index==1 else f'（{index}）')+extension)
    if path.resolve().parent!=self.root.resolve():raise ValueError('工程路径无效')
    if not path.exists() or os.path.normcase(str(path))==os.path.normcase(str(current)):return path
    index+=1
@@ -137,9 +173,25 @@ class LocalProjectStore:
  def list(self):
   with self.lock:
    entries={}
+   seen_legacy=set()
    for path,meta in self._entries():
+    if meta.get('kind')=='image' and meta.get('projectTypeVersion')!=1:
+     seen_legacy.add(path)
+     try:
+      stat=path.stat()
+      stamp=(stat.st_mtime_ns,stat.st_size,meta['persistedVersion'])
+      cached=self._legacy_kinds.get(path)
+      if cached is None or cached[0]!=stamp:
+       with path.open('rb') as stream:
+        self._header(stream)
+        cached=(stamp,legacy_project_kind(stream))
+       self._legacy_kinds[path]=cached
+      meta={**meta,'kind':cached[1]}
+     except (OSError,EOFError,ValueError,zlib.error):
+      pass
     old=entries.get(meta['id'])
     if old is None or (meta['updated'],path.name)>(old[1]['updated'],old[0].name):entries[meta['id']]=(path,meta)
+   self._legacy_kinds={p:v for p,v in self._legacy_kinds.items() if p in seen_legacy}
    return sorted((meta for _,meta in entries.values()),key=lambda p:p['updated'],reverse=True)
  def get(self,ident,wire=False):
   with self.lock,self.path(ident).open('rb') as stream:
@@ -151,6 +203,10 @@ class LocalProjectStore:
    if len(raw)>MAX_HTTP_BYTES:raise ValueError('工程文件超过容量限制')
    packed=json.loads(raw);record=decode_job(packed)
    if record.get('id')!=ident:raise ValueError('本地工程内容不匹配')
+   kind=project_kind(record.get('kind'),record.get('doc'))
+   if kind=='interaction':
+    record['kind']=kind
+    if wire:packed['job']['kind']=kind
    return packed if wire else record
  def _check_version(self,path,expected):
   previous=None
@@ -161,13 +217,16 @@ class LocalProjectStore:
   return previous
  def save(self,ident,record,expected):
   self._legacy_path(ident)
-  if not isinstance(record,dict) or record.get('id')!=ident or record.get('saveMode')!='saved' or record.get('kind') not in ('image','web') or not isinstance(record.get('doc'),dict):raise ValueError('保存工程参数无效')
+  if not isinstance(record,dict) or record.get('id')!=ident or record.get('saveMode')!='saved' or record.get('kind') not in ('image','web','interaction') or not isinstance(record.get('doc'),dict):raise ValueError('保存工程参数无效')
   if record['doc'].get('_projectId')!=ident:raise ValueError('工程内容标识不匹配')
+  kind=project_kind(record['kind'],record['doc'])
+  if kind=='interaction' and project_kind('image',record['doc'])!='interaction':
+   raise ValueError('交互工程缺少交互文档标识')
   title=record.get('title')
   if not isinstance(title,str) or len(title)>1000:raise ValueError('工程名称无效或过长')
   measure(record)
   now=int(time.time()*1000)
-  meta={'id':ident,'kind':record['kind'],'title':title,'updated':now,'savedAt':now,'persistedAt':now,'persistedVersion':str(uuid.uuid4()),'revision':record.get('revision') or str(uuid.uuid4()),'saveMode':'saved','source':'local-disk','storageVersion':'local-disk-v1'}
+  meta={'id':ident,'kind':kind,'projectTypeVersion':1,'title':title,'updated':now,'savedAt':now,'persistedAt':now,'persistedVersion':str(uuid.uuid4()),'revision':record.get('revision') or str(uuid.uuid4()),'saveMode':'saved','source':'local-disk','storageVersion':'local-disk-v1'}
   for key in ('width','height'):
    value=record['doc'].get(key)
    if isinstance(value,(int,float)) and not isinstance(value,bool) and 0<value<=1000000:meta[key]=value
@@ -191,7 +250,7 @@ class LocalProjectStore:
   with self.lock:
    path=self.path(ident);previous=self._check_version(path,expected)
    self.root.mkdir(parents=True,exist_ok=True)
-   destination=self._destination(title,path,record['doc'].get('_titleSource') in ('manual','ai') and title!=(previous or {}).get('title'))
+   destination=self._destination(title,path,record['doc'].get('_titleSource') in ('manual','ai') and title!=(previous or {}).get('title'),kind)
    temp=None
    try:
     with tempfile.NamedTemporaryFile(dir=self.root,prefix='.saving-',suffix='.tmp',delete=False) as stream:

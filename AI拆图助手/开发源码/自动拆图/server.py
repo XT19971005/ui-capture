@@ -120,7 +120,8 @@ def extension_setup():
 def list_saved_projects():
     if PROJECT_LOCATION_ERROR:return jsonify(error=PROJECT_LOCATION_ERROR),503
     store=SAVED_PROJECTS
-    try:return jsonify(projects=store.list(),directory=str(store.root.resolve()))
+    from generation_recovery import is_checkpoint
+    try:return jsonify(projects=[record for record in store.list() if not is_checkpoint(record['id'])],directory=str(store.root.resolve()))
     except OSError:return jsonify(error='无法读取本地工程库；请检查磁盘与目录权限。'),503
 
 @app.route('/saved-projects/settings/location',methods=['GET','PUT'])
@@ -147,7 +148,9 @@ def saved_project(ident):
         store=SAVED_PROJECTS
         if request.method=='GET':
             check_project_directory(store,request.args.get('directory'))
-            return jsonify(project=store.get(ident,wire=True),directory=str(store.root.resolve()))
+            from generation_recovery import is_checkpoint,read_checkpoint
+            project=read_checkpoint(store,ident) if is_checkpoint(ident) else store.get(ident,wire=True)
+            return jsonify(project=project,directory=str(store.root.resolve()))
         data=decode_job(request.get_json(silent=True))
         check_project_directory(store,data.pop('_expectedDirectory',None))
         expected=data.get('_expectedVersion')
@@ -297,7 +300,7 @@ def health():
     try:command();available=True
     except RuntimeError:available=False
     with lock:active_jobs=sum(j['status'] in ('queued','running') for j in jobs.values())
-    return jsonify(service='shijie-engine',version='0.9.0',ready=not missing,missing=missing,codexAvailable=available,activeJobs=active_jobs,freeAssistantVersion=1,annotationPlanVersion=2,phaseGenerationVersion=1,assistantSplitVersion=1,partialObjectDeliveryVersion=1,concurrentImageVersion=1,imageProviderVersion=1,sourceAnnotationsVersion=1,imageWireVersion=1,regionRefineVersion=1,selectedDialogueVersion=1,imageReplaceSelectionVersion=1,imageGenerateVersion=1,localProjectStoreVersion=1,jobModes=['codex','refine-ui','refine-selected','repair-order','replace-image'])
+    return jsonify(service='shijie-engine',version='0.9.0',ready=not missing,missing=missing,codexAvailable=available,activeJobs=active_jobs,freeAssistantVersion=1,annotationPlanVersion=2,phaseGenerationVersion=1,assistantSplitVersion=1,partialObjectDeliveryVersion=1,concurrentImageVersion=1,imageProviderVersion=1,sourceAnnotationsVersion=1,imageWireVersion=1,regionRefineVersion=1,selectedDialogueVersion=1,imageReplaceSelectionVersion=1,imageGenerateVersion=1,localProjectStoreVersion=2,jobModes=['codex','refine-ui','refine-selected','repair-order','replace-image'])
 
 @app.get('/codex/status')
 def codex_status():
@@ -504,7 +507,7 @@ def status(ident):
     item=jobs.get(ident)
     if not item:return jsonify(error='任务不存在或已过期'),404
     with lock:
-        data={k:v for k,v in item.items() if k not in ('cancel','finished','sessionId','partial')}
+        data={k:v for k,v in item.items() if k not in ('cancel','finished','sessionId','partial','splitProject','splitScope')}
         try:after=int(request.args.get('afterRevision','-1'))
         except ValueError:after=-1
         if item.get('partial') and after<item.get('partialRevision',0):data['partial']=item['partial']

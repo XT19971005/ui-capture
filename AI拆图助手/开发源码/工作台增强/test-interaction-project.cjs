@@ -7,3 +7,16 @@ test('AI cannot inject script, unknown layer targets, duplicate ownership or uns
 test('scene binding detects text, image, geometry and visibility changes but not chat metadata',()=>{const a=api(),before=a.sceneKey(doc);assert.equal(before,a.sceneKey({...doc,_assistantChat:{messages:['new']}}));for(const change of [{text:'new'},{x:3},{visible:false},{src:'new-pixels'}]){const next=structuredClone(doc);Object.assign(next.nodes[0],change);assert.notEqual(before,a.sceneKey(next));}});
 test('runtime export is standalone, uses existing layers and never embeds arbitrary AI code',()=>{const a=api(),p=a.validatePlan({version:1,summary:'<script>unsafe</script>',behaviors:[{...behavior,message:'</script><script>alert(1)</script>'}]},doc),out=a.exportHTML(doc,p,'<svg viewBox="0 0 640 304"></svg>');assert.match(out,/<!doctype html>/i);assert(!out.includes('<script>alert(1)</script>'));assert(!out.includes('https://'));assert.match(out,/Steam/);});
 test('rendering preserves valid group references while hiding archived and invisible content',()=>{const a=api(),d={...doc,groups:[{id:'g',children:['plate','hidden']}],edges:[]},next=a.renderScene(d);assert.deepEqual(JSON.parse(JSON.stringify(next.groups)),d.groups);assert.equal(next.nodes.length,d.nodes.length);assert.equal(next.nodes.find(n=>n.id==='hidden').visible,false);assert.equal(d.nodes.find(n=>n.id==='hidden').visible,false);});
+test('character sway accepts normalized pivots and rejects invalid motion parameters',()=>{
+ const a=api(), b={...behavior,idle:'sway',pivotX:0,pivotY:0.25,swayDegrees:4,idlePeriod:3200};
+ const make=motion=>a.validatePlan({version:1,summary:'',behaviors:[motion]},doc);
+ assert.equal(make(b).behaviors[0].pivotX,0);
+ for(const change of [{pivotX:-0.1},{pivotY:2},{swayDegrees:31},{idlePeriod:0}]) assert.throws(()=>make({...b,...change}));
+});
+test('layout changes only specified unlocked layers and preserves their original data',()=>{
+ const a=api(), next=a.applyLayout(doc,[{id:'plate',x:220,y:150,width:130,height:45}]);
+ assert.equal(next[0].x,220);assert.equal(doc.nodes[0].x,180);assert.equal(next[1],doc.nodes[1]);
+ const move={id:'plate',x:220,y:150,width:130,height:45};
+ assert.throws(()=>a.applyLayout({...doc,nodes:[{...doc.nodes[0],locked:true}]},[move]));
+ assert.throws(()=>a.applyLayout(doc,[move,move]));
+});

@@ -36,6 +36,7 @@ const groups={
     "image-generate.css",
     "workspace-actions.js",
     "workspace-actions.css",
+    "interaction-entry.js",
     "interaction-project.js",
     "interaction-project.css",
     "assistant-live-progress.js",

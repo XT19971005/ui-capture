@@ -17,8 +17,26 @@
  document.addEventListener('keydown',e=>{if(e.key==='Escape'&&inlineCurrent){e.preventDefault();e.stopImmediatePropagation();inlineApi.close()}},true);
  const nav=document.createElement('nav');nav.className='workspace-switch';nav.setAttribute('aria-label','工作模式');
  nav.innerHTML='<a href="image-editor.html" data-mode="image"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="m3 16 5-5 4 4 3-3 6 6"/><circle cx="15" cy="8" r="1"/></svg>图片拆分</a><a href="export.html" data-mode="web"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 9h18m-13-3h1m3 0h1"/></svg>网页编辑</a>';
+ if(!imageMode)nav.insertAdjacentHTML('beforeend','<a href="image-editor.html?interaction=1" data-mode="interaction"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7v10h7m4-10v4M3 3h4v4H3zm11 0h4v4h-4zM3 17h4v4H3zm11-5 6 4.5-6 4.5z"/></svg>交互制作</a>');
  header.querySelector('.brand').href='image-editor.html';header.querySelector('.brand').after(nav);nav.querySelector('[data-mode='+(imageMode?'image':'web')+']').setAttribute('aria-current','page');
- for(const link of [header.querySelector('.brand'),...nav.querySelectorAll('a')])link.addEventListener('click',async e=>{if(e.ctrlKey||e.metaKey||e.shiftKey||e.button)return;e.preventDefault();if(link.hasAttribute('aria-current')||link.classList.contains('brand')&&imageMode)return;const studio=window.studio;if(studio?.isBusy()){document.querySelector('#status').textContent='当前操作尚未完成，请完成或取消后切换。';return}nav.setAttribute('aria-busy','true');try{await studio?.adapter.flush?.();await studio?.flush();location.href=link.href}catch(err){document.querySelector('#status').textContent='切换未完成：'+err.message;nav.removeAttribute('aria-busy')}});
+ for(const link of [header.querySelector('.brand'),...nav.querySelectorAll('a')])link.addEventListener('click',async e=>{
+  if(e.ctrlKey||e.metaKey||e.shiftKey||e.button)return;
+  e.preventDefault();
+  if(link.hasAttribute('aria-current')||link.classList.contains('brand')&&imageMode||nav.hasAttribute('aria-busy'))return;
+  const studio=window.studio,interaction=window.ShijieInteraction;
+  const status=message=>{if(interaction?.isOpen?.())interaction.notify(message);else document.querySelector('#status').textContent=message};
+  if(studio?.isBusy()||interaction?.isAnalyzing?.()){status('当前操作尚未完成，请完成或取消后切换。');return}
+  nav.setAttribute('aria-busy','true');
+  try{
+   await studio?.adapter.flush?.();await studio?.flush({leaving:true});
+   const next=new URL(link.href,location.href);next.searchParams.set('workspace',link.dataset.mode||'image');location.href=next.href;
+  }catch(error){status('切换未完成：'+error.message);nav.removeAttribute('aria-busy')}
+ });
+ if(!imageMode&&new URLSearchParams(location.search).get('workspace')==='web'){
+  Promise.resolve(window.studio?.ready).then(()=>{
+   const url=new URL(location.href);url.searchParams.delete('workspace');history.replaceState(null,'',url.pathname+url.search+url.hash);
+  });
+ }
  if(imageMode){
   const controls=document.createElement('div');controls.className='history-tools';for(const id of ['undo','reset-initial','save-initial','redo'])controls.append(document.getElementById(id));const history=document.querySelector('[data-action=history]');if(history)controls.append(history);document.querySelector('.document-bar').append(controls);document.querySelector('.bar-hint')?.remove();
  }

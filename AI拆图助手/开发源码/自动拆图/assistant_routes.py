@@ -14,14 +14,9 @@ def register(app,jobs,lock,pool,project_store=None):
    value=request.get_json(silent=True)
    if not isinstance(value,dict):raise ValueError('恢复确认参数无效')
    if not project_store:return jsonify(deleted=False,retained=True)
-   store=project_store();answer=acknowledge(store,value.get('projectId'),value.get('recoveryId'),value.get('recoveryVersion'))
-   if answer.get('deleted') and isinstance(value.get('jobId'),str):
-    main=store.get(value['projectId'])
-    if not main['doc'].get('_generationStages',{}).get('blocked'):
-     with lock:
-      item=jobs.get(value['jobId']);returned=(item.get('result') or item.get('partial') or {}) if item else {}
-      if item and item.get('status') in ('completed','failed','cancelled') and returned.get('_generationRecoveryId')==value.get('recoveryId') and returned.get('_generationRecoveryVersion')==value.get('recoveryVersion'):jobs.pop(value['jobId'],None)
-   return jsonify(answer)
+   # A disk acknowledgement only retires the checkpoint. Polling still needs
+   # the terminal job result if the save and the final status read cross.
+   return jsonify(acknowledge(project_store(),value.get('projectId'),value.get('recoveryId'),value.get('recoveryVersion')))
   except Exception:return jsonify(deleted=False,retained=True)
 
  @app.route('/image-provider',methods=['GET','POST'])
@@ -79,19 +74,19 @@ def register(app,jobs,lock,pool,project_store=None):
    recovery=None
    if split and project_store:
     from generation_recovery import GenerationRecovery
-    recovery=GenerationRecovery(project_store(),body['title'],body.get('projectId'))
+    recovery=GenerationRecovery(project_store(),body['title'],body.get('projectId'),ident)
    with tempfile.TemporaryDirectory(prefix='shijie-assistant-',dir=TEMP) as folder:
     if split:
      from assistant_split import generate
      def progress(value,message):
       with lock:item.update(progress=value,message=message)
      def checkpoint(scene):
-      with lock:item.update(partial=scene,partialRevision=item.get('partialRevision',0)+1)
-      if recovery:
-       try:recovery.save(scene)
-       except Exception:raise ValueError('已完成图层的磁盘保存失败；任务已停止，已有结果仍可取回，请检查磁盘后保存')
-       scene['_generationRecoveryId']=recovery.ident
-       with lock:item['recoveryId']=recovery.ident
+      try:
+       if recovery:recovery.save(scene)
+      except Exception as error:
+       raise ValueError('已完成图层的磁盘保存失败；任务已停止，内存中的结果仍可取回') from error
+      finally:
+       with lock:item.update(partial=scene,partialRevision=item.get('partialRevision',0)+1)
      result=generate(body,Path(folder),item['cancel'].is_set,progress,on_scene=checkpoint)
      if recovery:
       recovery.save(result)
@@ -104,6 +99,7 @@ def register(app,jobs,lock,pool,project_store=None):
    with lock:
     if item['cancel'].is_set():raise InterruptedError()
     item.update(status='completed',result=result,progress=1,message='助手已回复')
+    item.pop('partial',None)
   except InterruptedError:item.update(status='cancelled',message='已停止对话，工程未修改')
   except Exception as error:
    # Do not emit HTTP request exceptions or credentials in responses/logs.
@@ -122,11 +118,22 @@ def register(app,jobs,lock,pool,project_store=None):
    if split:validate_split(raw);body=raw
    else:body=validate_request(raw)
   except (ValueError,TypeError,RecursionError,KeyError):return jsonify(error='对话、图片或工程上下文无效，请检查后重试'),400
+  project=body.get('projectId') if split else None
+  scope=None
+  if project:
+   from generation_stages import split_scope
+   scope=split_scope(body)
   with lock:
+   if project:
+    for ident,item in jobs.items():
+     if item['status'] not in ('queued','running') or item.get('splitProject')!=project:continue
+     if item.get('splitScope')==scope and not item['cancel'].is_set():return jsonify(id=ident,reused=True),202
+     return jsonify(error='这个工程还有一批在处理，请等原批次结束后再生成其他范围。',code='PROJECT_SPLIT_ACTIVE'),409
    for key in list(jobs):
     if jobs[key].get('finished',float('inf'))<time.time()-3600:jobs.pop(key,None)
    if sum(j['status'] in ('queued','running') for j in jobs.values())>=8:return jsonify(error='任务队列已满（2个执行、最多6个等待），请稍后提交'),409
    ident=uuid.uuid4().hex;jobs[ident]={'mode':'assistant','status':'queued','progress':0,'message':'准备对话…','cancel':threading.Event()}
+   if project:jobs[ident].update(splitProject=project,splitScope=scope)
   try:pool.submit(work,ident,body,split)
   except Exception:
    with lock:jobs.pop(ident,None)

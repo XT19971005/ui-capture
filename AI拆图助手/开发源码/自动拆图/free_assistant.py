@@ -265,8 +265,13 @@ def stage_coverage(marks,layers,kind,number_map=None):
     if index in claimed and claimed[index]!=number or index in used and mark.get('reuseKey') or stage_kind(layer.get('layerType','image'))!=kind:continue
     tag=re.match(r'^\s*0*(\d+)[\s·、._]',layer['name']) or re.search(r'(?:标注\s*[：:]?\s*0*(\d+)|0*(\d+)号)',layer.get('reviewNote',''))
     if tag and int(next(v for v in tag.groups() if v is not None))!=number:continue
-    b=layer['box'];overlap=max(0,min(x+w,b['x']+b['width'])-max(x,b['x']))*max(0,min(y+h,b['y']+b['height'])-max(y,b['y']))
+    b=layer['box']
+    horizontal=max(0,min(x+w,b['x']+b['width'])-max(x,b['x']))
+    overlap=horizontal*max(0,min(y+h,b['y']+b['height'])-max(y,b['y']))
     score=overlap/max(1,w*h+b['width']*b['height']-overlap)
+    # A tight text box can sit just above or below a rough same-number mark.
+    gap=max(y-b['y']-b['height'],b['y']-y-h)
+    if kind=='text' and tag and horizontal>=.6*min(w,b['width'])>0 and 0<=gap<=min(4,h*.2):score=max(score,.101)
     if score>.1:candidates.append((score,index))
    if candidates:
     chosen=max(candidates)[1];used.add(chosen);claimed[chosen]=number

@@ -16,3 +16,10 @@ class InteractionPlanTests(unittest.TestCase):
   with self.assertRaises(ValueError):validate_plan({'version':1,'summary':'','behaviors':[self.behavior,other]},self.scene)
 
 if __name__=='__main__':unittest.main()
+
+class InteractionSwayTests(InteractionPlanTests):
+ def test_sway_parameters_are_bounded(self):
+  behavior={**self.behavior,'idle':'sway','pivotX':0.5,'pivotY':0,'swayDegrees':4,'idlePeriod':3200}
+  plan={'version':1,'summary':'披风','behaviors':[behavior]}
+  self.assertEqual(validate_plan(plan,self.scene),plan)
+  with self.assertRaises(ValueError):validate_plan({**plan,'behaviors':[{**behavior,'pivotY':2}]},self.scene)

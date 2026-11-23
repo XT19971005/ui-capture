@@ -202,6 +202,122 @@ def topology_matches(expected, actual, scale):
     return True
 
 
+
+def wants_grid_panel(layer):
+    description=' '.join((str(layer.get('name','')),str(layer.get('instruction',''))))
+    return layer.get('layerType')=='path' and layer.get('reuseOf') is None and bool(re.search(r'网格|grid',description,re.I))
+
+
+def grid_panel_parts(image,layer):
+    """Recover regular grid rails and their backing as ordinary editable rectangles."""
+    if not wants_grid_panel(layer):
+        return None
+    native=layer.get('native')
+    box=layer.get('box')
+    if not isinstance(native,dict) or not isinstance(box,dict) or not isinstance(native.get('fill'),str):
+        return None
+    if any(type(box.get(k)) not in (int,float) or not math.isfinite(box[k]) for k in ('x','y','width','height')):
+        return None
+    path=native.get('d','')
+    if not isinstance(path,str) or len(path)>4000:
+        return None
+    number=r'(-?(?:\d+(?:\.\d+)?|\.\d+))'
+    path=re.sub(r'([MHVZ])',r' \1 ',path).strip()
+    rect=re.compile(r'^M\s+'+number+r'\s+'+number+r'\s+H\s+'+number+r'\s+V\s+'+number+r'\s+H\s+'+number+r'\s+Z(?:\s+|$)')
+    rectangles=[]
+    for _ in range(2):
+        match=rect.match(path)
+        if match is None:
+            return None
+        x,y,right,bottom,end=map(float,match.groups())
+        if x!=end or right<=x or bottom<=y:
+            return None
+        rectangles.append((x,y,right,bottom));path=path[match.end():]
+    outer,inner=rectangles
+    x0,y0,x1,y1=inner
+    if not (0<=outer[0]<x0<x1<outer[2]<=box.get('width',0) and
+            0<=outer[1]<y0<y1<outer[3]<=box.get('height',0)):
+        return None
+    vertical=[x0,x1];horizontal=[y0,y1]
+    line=re.compile(r'^M\s+'+number+r'\s+'+number+r'\s+([HV])\s+'+number+r'(?:\s+|$)')
+    while path:
+        match=line.match(path)
+        if match is None:
+            return None
+        x,y,axis,end=match.groups();x,y,end=map(float,(x,y,end))
+        if axis=='V' and x0<x<x1 and abs(y-y0)<=1 and abs(end-y1)<=1:
+            vertical.append(x)
+        elif axis=='H' and y0<y<y1 and abs(x-x0)<=1 and abs(end-x1)<=1:
+            horizontal.append(y)
+        else:
+            return None
+        path=path[match.end():]
+    for lines in (vertical,horizontal):
+        lines.sort()
+        if not 3<=len(lines)<=13:
+            return None
+        distance=np.diff(lines)
+        if min(distance)<10 or max(distance)>min(distance)*1.25:
+            return None
+
+    ox,oy=box['x'],box['y']
+    rgb=np.asarray(image.convert('RGB'))
+    # Work only near the planned grid. A plan alone cannot prove a grid.
+    left,top=math.floor(ox+x0)-9,math.floor(oy+y0)-9
+    right,bottom=math.ceil(ox+x1)+10,math.ceil(oy+y1)+10
+    if left<0 or top<0 or right>image.width or bottom>image.height:
+        return None
+    region=rgb[top:bottom,left:right]
+    luminance=region @ [.2126,.7152,.0722]
+    result=[];colors=[]
+    scans=((vertical,luminance,region,ox-left,round(oy+y0-top)+2,round(oy+y1-top)-1,left),
+           (horizontal,luminance.T,region.transpose(1,0,2),oy-top,round(ox+x0-left)+2,round(ox+x1-left)-1,top))
+    for positions,gray,patch,origin,first,last,offset in scans:
+        found=[]
+        for expected in positions:
+            center=round(expected+origin)
+            fits=[]
+            for center_at in range(center-3,center+4):
+                core=gray[first:last,center_at]
+                neighbors=(gray[first:last,center_at-4:center_at-2].mean(axis=1)+
+                           gray[first:last,center_at+3:center_at+5].mean(axis=1))*.5
+                contrast=core-neighbors
+                sign=1 if np.median(contrast)>=0 else -1
+                signed=sign*contrast
+                fits.append((np.mean(signed>=12),np.median(signed),-abs(center_at-center),center_at,sign))
+            credible=[fit for fit in fits if fit[0]>=.68 and fit[1]>=16]
+            if not credible:
+                return None
+            _,_,_,pixel,sign=max(credible,key=lambda fit:(fit[1],fit[0],fit[2]))
+            found.append((pixel+offset,sign))
+            colors.append(np.median(patch[first:last,pixel],axis=0))
+        result.append(found)
+    if len({direction for lines in result for _,direction in lines})!=1:
+        return None
+    xs=[p for p,_ in result[0]];ys=[p for p,_ in result[1]]
+    to_hex=lambda values:'#'+''.join(f'{int(round(v)):02x}' for v in values)
+    rail_fill=to_hex(np.median(colors,axis=0))
+    fx,fy,fr,fb=(round(v+origin) for v,origin in zip(outer,(ox,oy,ox,oy)))
+    if min(fx,fy)<0 or fr>image.width or fb>image.height:
+        return None
+    frame=rgb[fy:fb,fx:xs[0]]
+    if not frame.size:
+        return None
+    frame_fill=to_hex(np.median(frame.reshape(-1,3),axis=0))
+    def part(name,x,y,w,h,fill,gradient=None):
+        return {**layer,'name':name,'layerType':'rect','box':{'x':x,'y':y,'width':w,'height':h},
+                'native':{'fill':fill,'radius':0},'gradient':gradient,'layerStyle':None,
+                'reviewNote':'网格位置从原图连续分隔线确认；遮挡区域的底色、暗边和线条宽度需校对。'}
+    name=layer['name']
+    parts=[part(name,fx,fy,fr-fx,fb-fy,frame_fill),
+           part(name[:90]+' · 格底',xs[0],ys[0],xs[-1]-xs[0]+1,ys[-1]-ys[0]+1,layer['native']['fill'],layer.get('gradient'))]
+    for i,x in enumerate(xs,1):
+        parts.append(part(name[:85]+f' · 竖线{i}',x,ys[0],1,ys[-1]-ys[0]+1,rail_fill))
+    for i,y in enumerate(ys,1):
+        parts.append(part(name[:85]+f' · 横线{i}',xs[0],y,xs[-1]-xs[0]+1,1,rail_fill))
+    return parts
+
+
 def reconstruct(image, layer, node, companions=(), check_connectivity=True):
     """Return a source-aligned editable path, or fail before publishing an approximation."""
     alpha, (x, y), fill = observed_ink(image, layer, companions, check_connectivity)
