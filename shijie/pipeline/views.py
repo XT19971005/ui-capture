@@ -21,7 +21,7 @@ from shijie.accounts.services import roles, is_admin, assignable_roles, can_mana
 from image_wire import decode_job
 from local_project_store import LocalProjectStore, ProjectConflict, pack_record
 from .models import Job
-from .storage import user_root, job_root, check_space, write_scene, read_scene, write_json
+from .storage import user_root, job_root, check_space, write_scene, read_scene, write_json, read_json
 from .validation import validate_job, requires_generation
 
 
@@ -93,6 +93,27 @@ def api(request, route):
         return error(str(exc)[:240] or '参数无效')
     except OSError:
         return error('服务器存储读写失败或空间不足，原工程已保留，请重试或导出副本', 507)
+
+
+def active_project_split(owner, identity):
+    from generation_stages import split_scope
+    for job in Job.objects.filter(owner=owner, mode='assistant-split', status__in=('queued','running','delivery-pending')):
+        folder=job_root(job)
+        try:
+            meta=read_json(folder/'connection.json')
+            current=meta.get('splitIdentity')
+            if current is None:
+                prior=read_scene(folder/'input.json')
+                if prior.get('projectId')!=identity['project']:
+                    continue
+                current={'project':prior['projectId'],'scope':split_scope(prior)}
+        except (OSError, ValueError, TypeError):
+            continue
+        if current.get('project')!=identity['project']:
+            continue
+        if current==identity and not job.cancel_requested:
+            return JsonResponse({'id':str(job.pk),'reused':True}, status=202)
+        return JsonResponse({'error':'这个工程还有一批在处理，请等原批次结束后再生成其他范围。','code':'PROJECT_SPLIT_ACTIVE'},status=409)
 
 
 def engine(request, route):
@@ -252,6 +273,13 @@ def engine(request, route):
             DesktopService.objects.get_or_create(pk=1)
             service=DesktopService.objects.select_for_update().get(pk=1)
             User.objects.select_for_update().get(pk=owner.pk)
+            if validated['mode']=='assistant-split' and value.get('projectId'):
+                from generation_stages import split_scope
+                identity={'project':value['projectId'],'scope':split_scope(value)}
+                existing=active_project_split(owner,identity)
+                if existing is not None:
+                    return existing
+                validated['splitIdentity']=identity
             if getattr(settings,'LAN_SHARED',False) and validated['mode']=='local-layered':
                 return error('局域网共享使用本机 Codex，请选择共享拆分引擎',400)
             if (service.enabled or getattr(settings,'LAN_SHARED',False)) and validated['mode']!='local-layered':
@@ -291,6 +319,8 @@ def engine(request, route):
             if project is not None:
                 if not isinstance(project,str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,160}',project):raise ValueError('任务工程标识无效')
                 snapshot['project']=project
+            if 'splitIdentity' in validated:
+                snapshot['splitIdentity']=validated['splitIdentity']
             if Job.objects.filter(owner=owner, status__in=['queued', 'running']).count() >= settings.MAX_QUEUED_PER_USER:
                 return error('待处理任务已达到个人上限', 429)
             check_space(root, len(request.body))

@@ -3,6 +3,14 @@
 (() => {
   const form = document.querySelector('form[data-lan-entry]');
   if (!form) return;
+  // A running server can still serve the previous cached login template.
+  if (!form.querySelector('#access-help')) {
+    const help = document.createElement('span');
+    help.id = 'access-help';
+    help.textContent = '访问码请向共享服务维护人领取。';
+    form.elements.access_code.before(help);
+    form.elements.access_code.setAttribute('aria-describedby', help.id);
+  }
   const params = new URLSearchParams(location.hash.slice(1));
   const code = params.get('access');
   if (location.hash) history.replaceState(null, '', location.pathname + location.search);

@@ -25,6 +25,10 @@ def token(body):
  value={'source':hashlib.sha256(str(body.get('image','')).encode()).hexdigest(),'width':body.get('width'),'height':body.get('height'),'layers':body.get('layers'),'annotations':body.get('annotations')}
  return hashlib.sha256(json.dumps(value,ensure_ascii=False,sort_keys=True,separators=(',',':'),allow_nan=False).encode()).hexdigest()
 
+def split_scope(body):
+ value=[token(body),body.get('stage','all'),sorted(body.get('imageIndices',[])),bool(body.get('backgroundOnly')),bool(body.get('outpaint'))]
+ return hashlib.sha256(json.dumps(value,separators=(',',':')).encode()).hexdigest()
+
 def validate_completed(body,stamp):
  stage=body.get('stage','all')
  if stage not in ('all','vector','text','image'):raise ValueError('请选择矢量、文字、图片或全部阶段')

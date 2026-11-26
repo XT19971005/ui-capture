@@ -127,7 +127,10 @@ def enqueue(owner, value, validated, root, size, service):
     from generation_stages import has_pending_images
     native_only=validated['mode']=='assistant-split' and not has_pending_images(validated['body'])
     needs_codex=not native_only and (state['analysisProvider']=='codex' or state['imageProvider']=='codex')
-    write_json(job_root(job)/'connection.json',{'provider':state['analysisProvider'],'analysisProvider':state['analysisProvider'],'imageProvider':state['imageProvider'],'imageModel':state['imageModel'],'needsCodex':needs_codex,'requiresImages':requires_generation(validated),'nativeOnly':native_only,'codexModel':model})
+    connection={'provider':state['analysisProvider'],'analysisProvider':state['analysisProvider'],'imageProvider':state['imageProvider'],'imageModel':state['imageModel'],'needsCodex':needs_codex,'requiresImages':requires_generation(validated),'nativeOnly':native_only,'codexModel':model}
+    if 'splitIdentity' in validated:
+        connection['splitIdentity']=validated['splitIdentity']
+    write_json(job_root(job)/'connection.json',connection)
     if validated.get('resume'):
         write_scene(job_root(job)/'partial.json',validated['resume'])
         Job.objects.filter(pk=job.pk).update(partial_revision=1)

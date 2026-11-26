@@ -223,6 +223,10 @@ class AssistantSplitTests(unittest.TestCase):
   with tempfile.TemporaryDirectory() as folder,patch('incremental_assets.extract_once',side_effect=extract):
    partial=s.generate(body,Path(folder),lambda:False,lambda *_:None,on_scene=snapshots.append)
   self.assertEqual(len(calls),3);self.assertGreaterEqual(len(snapshots),2)
+  self.assertEqual(first_token:=snapshots[0]['_generationStage']['token'],partial['_generationStage']['token'])
+  for scene in snapshots:
+   self.assertEqual(scene['_generationStage']['token'],first_token)
+   self.assertTrue(all(n['_generationPlanToken']==first_token for n in scene['nodes']))
   self.assertTrue(partial['_partial']);self.assertEqual([n['name'] for n in partial['nodes']],['勋章','特级大师'])
   self.assertEqual([n['_generationPlanIndex'] for n in partial['nodes']],[0,2])
   self.assertEqual(partial['recognition']['pendingLayers'],body['layers'][1:2]);self.assertEqual(partial['recognition']['extractionStatus'],'INCOMPLETE')

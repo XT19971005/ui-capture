@@ -1,11 +1,11 @@
 /* Per-tab refresh recovery; independent of the user's saved project files. */
 window.ShijieReloadRecovery={
  storage(){let opened;return (key,value,write=false)=>new Promise((resolve,reject)=>{opened ||= new Promise((ok,no)=>{const r=indexedDB.open('ai-split-refresh',1);r.onupgradeneeded=()=>r.result.createObjectStore('tabs');r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)});opened.then(db=>{const tx=db.transaction('tabs',write?'readwrite':'readonly'),store=tx.objectStore('tabs'),r=write?(value?store.put(value,key):store.delete(key)):store.get(key);tx.oncomplete=()=>resolve(write?value:r.result);tx.onerror=tx.onabort=()=>reject(tx.error||Error('刷新恢复缓存写入失败'));if(write){const scan=store.openCursor();scan.onsuccess=()=>{const c=scan.result;if(c){if(c.key!==key&&c.value.updated<Date.now()-86400000)c.delete();c.continue()}}}},reject)})},
- create({key,storage=this.storage(),session=sessionStorage,notify=()=>{},snapshotOrigin=()=>null,delay=500}){
+ create({key,storage=this.storage(),session=sessionStorage,notify=()=>{},snapshotOrigin=()=>null,isDirty=()=>true,delay=500}){
   let tab=session.getItem(key+':tab');if(!tab){tab=crypto.randomUUID();session.setItem(key+':tab',tab)}
-  const entry=key+':'+tab;let revision=0,saved=0,timer=null,latest=null,restoredOrigin=null,chain=Promise.resolve();
-  function flush(){clearTimeout(timer);timer=null;const version=revision;if(version===saved)return chain;const value=latest?{doc:structuredClone(latest),origin:snapshotOrigin(latest),updated:Date.now()}:null;chain=chain.catch(()=>{}).then(()=>storage(entry,value,true)).then(()=>{saved=version},e=>{notify('刷新恢复缓存失败：'+e.message+'；请先保存工程再刷新');throw e});return chain}
-  return {schedule(doc){latest=doc;revision++;clearTimeout(timer);timer=setTimeout(()=>flush().catch(()=>{}),delay)},flush,pending:()=>revision!==saved,origin:()=>restoredOrigin,async read(){const value=await storage(entry);restoredOrigin=value?.origin||null;return value?.doc||null}};
+  const entry=key+':'+tab;let revision=0,saved=0,timer=null,latest=null,restoredOrigin=null,restoredSaved=false,chain=Promise.resolve();
+  function flush(){clearTimeout(timer);timer=null;const version=revision;if(version===saved)return chain;const value=latest?{doc:structuredClone(latest),origin:snapshotOrigin(latest),wasSaved:!isDirty(latest),updated:Date.now()}:null;chain=chain.catch(()=>{}).then(()=>storage(entry,value,true)).then(()=>{saved=version},e=>{notify('刷新恢复缓存失败：'+e.message+'；请先保存工程再刷新');throw e});return chain}
+  return {schedule(doc){latest=doc;revision++;clearTimeout(timer);timer=setTimeout(()=>flush().catch(()=>{}),delay)},flush,pending:()=>revision!==saved,origin:()=>restoredOrigin,wasSaved:()=>restoredSaved,async read(){const value=await storage(entry);restoredOrigin=value?.origin||null;restoredSaved=!!restoredOrigin&&value?.wasSaved===true;return value?.doc||null}};
  }
 };
 /* One interaction model for webpage layers and reconstructed image scenes. */
@@ -19,7 +19,7 @@ window.ShijieStudio={
  const B=StudioBase,ids=new Set(),viewport=a.viewport;let clipboard=null,gesture=null,processing=false,saveTimer,menu=null,snapEnabled=true,initialDoc=null,initialKey=null,initialBaseline=null,regionMode=false,imageEditing=false,pointerFrame=0,pendingPointer=null;
  const autoDirectories=new Map(),manualExports=new Map();let layerAnchor=null,soloState=null,interactionOwner=null;
  const tabProjectKey='shijie-current-project:'+window.SHIJIE.user+':'+a.kind;let restoringProject=true,tabProjectRevision=0,tabProjectOwner=null,lastTabProjectValue=null;
- let reloadRecovery=null;try{reloadRecovery=ShijieReloadRecovery.create({key:tabProjectKey,snapshotOrigin:doc=>B.library.snapshotOrigin?.(doc),notify:message=>a.status(message)})}catch(e){a.status('刷新恢复缓存不可用，请先保存工程：'+e.message)}
+ let reloadRecovery=null;try{reloadRecovery=ShijieReloadRecovery.create({key:tabProjectKey,snapshotOrigin:doc=>B.library.snapshotOrigin?.(doc),isDirty:doc=>B.library.isDirty(doc),notify:message=>a.status(message)})}catch(e){a.status('刷新恢复缓存不可用，请先保存工程：'+e.message)}
  function readTabProject(){try{const raw=sessionStorage.getItem(tabProjectKey);if(raw===null)return null;lastTabProjectValue=raw;const value=JSON.parse(raw);return value&&Object.keys(value).sort().join(',')==='id,kind'&&value.kind===a.kind&&(value.id===null||typeof value.id==='string'&&value.id.length>0)?value:{invalid:true}}catch(e){return {invalid:true}}}
  function rememberTabProject(doc=a.get(),force=false){if(!doc&&restoringProject&&tabProjectOwner===null&&!force)return;if(doc&&!doc._projectId)doc._projectId=B.id();if(doc!==tabProjectOwner){tabProjectOwner=doc;++tabProjectRevision;if(!restoringProject||doc)reloadRecovery?.schedule(doc)}const value=JSON.stringify({id:doc?._projectId||null,kind:a.kind});if(value===lastTabProjectValue)return;try{sessionStorage.setItem(tabProjectKey,value);lastTabProjectValue=value}catch(e){a.status('本标签恢复记录保存失败，刷新后可能无法回到当前工程；请确认工程库保存或下载备份。')}}
  async function restoreTabProject(requested){
@@ -28,7 +28,25 @@ window.ShijieStudio={
   const owner=a.get(),revision=tabProjectRevision;let keepPointer=false;
   try{
    const pointer=requested?null:readTabProject();if(!requested&&(!pointer||pointer.invalid||pointer.id===null))return;
-   if(!requested&&reloadRecovery){const draft=await reloadRecovery.read();if(a.get()!==owner||tabProjectRevision!==revision)return;if(draft&&draft._projectId===pointer?.id){const origin=B.library.restoreOrigin?.(draft,reloadRecovery.origin?.());if(origin)autoDirectories.set(draft._projectId,origin.directory);await B.library.restoreSavedState?.(draft,origin);if(a.get()!==owner||tabProjectRevision!==revision)return;await a.load(draft);sync(false);a.status(B.library.isDirty?.(draft)===false?'已恢复刷新前的当前工程；当前内容已保存。':'已恢复刷新前的当前工程；未保存修改仍需保存，不会重新生成。');return}}
+   if(!requested&&reloadRecovery){
+    const draft=await reloadRecovery.read();
+    if(a.get()!==owner||tabProjectRevision!==revision)return;
+    if(draft&&draft._projectId===pointer?.id){
+     const cachedOrigin=reloadRecovery.origin?.();
+     // Only a verified clean cache in the same directory can yield to the disk version.
+     const useDisk=reloadRecovery.wasSaved?.()===true&&await B.library.resolveDirectory().then(directory=>directory===cachedOrigin.directory,()=>false);
+     if(a.get()!==owner||tabProjectRevision!==revision)return;
+     if(!useDisk){
+      const origin=B.library.restoreOrigin?.(draft,cachedOrigin);
+      if(origin)autoDirectories.set(draft._projectId,origin.directory);
+      await B.library.restoreSavedState?.(draft,origin);
+      if(a.get()!==owner||tabProjectRevision!==revision)return;
+      await a.load(draft);sync(false);
+      a.status(B.library.isDirty?.(draft)===false?'已恢复刷新前的当前工程；当前内容已保存。':'已恢复刷新前的当前工程；未保存修改仍需保存，不会重新生成。');
+      return;
+     }
+    }
+   }
    if(owner&&!requested)return;const remembered=pointer;if(remembered?.invalid){a.status('本标签工程记录无效，请打开工程或导入工程文件。');return}if(remembered&&remembered.id===null)return;
    const target=requested||remembered?.id;if(!target)return;const project=await B.library.get(target);
    if(a.get()!==owner||tabProjectRevision!==revision)return;
@@ -109,7 +127,7 @@ window.ShijieStudio={
   }catch(e){a.status('下载失败：'+e.message)}finally{if(url)setTimeout(()=>URL.revokeObjectURL(url),60000)}
  }
 
- if(saveProjectButton){saveProjectButton.onclick=()=>{saveProject().catch(e=>{recoveryError(e)})};saveProjectButton.title=B.library.requiresManualExport?'下载工程文件到自己电脑；下次从打开工程中导入':'保存到工程库';if(B.library.requiresManualExport)saveProjectButton.textContent='导出工程'}
+ if(saveProjectButton){saveProjectButton.onclick=()=>{saveProject().catch(e=>{recoveryError(e)})};saveProjectButton.title=B.library.requiresManualExport?'下载工程文件到自己电脑；下次从打开工程中导入':'将当前修改写入工程；导出 PNG 或 PSD 只生成交付文件';if(B.library.requiresManualExport)saveProjectButton.textContent='导出工程'}
  document.body.classList.add('studio-enabled');
  const bar=document.createElement('div');bar.className='studio-bar';bar.innerHTML=`<span class="studio-count">未选择图层</span><button data-action="group" title="Ctrl+G">分组</button><button data-action="ungroup" title="Ctrl+Shift+G">解组</button><button data-action="align-menu">对齐 ▾</button><label class="studio-check"><input id="studio-snap" type="checkbox" checked>吸附</label><span class="studio-spacer"></span><button data-action="history">历史</button>`;
  document.querySelector('.toolbar').before(bar);
@@ -167,7 +185,7 @@ window.ShijieStudio={
  function save(){
   clearTimeout(saveTimer);const doc=a.get();rememberTabProject(doc);if(!restoringProject)reloadRecovery?.schedule(doc);
   if(!doc){recoveryState.textContent='';recoveryState.title='';return}
-  if(!autoDirectories.has(doc._projectId))autoDirectories.set(doc._projectId,B.library.directory?.());const dirty=B.library.isDirty(doc);recoveryState.textContent=dirty?(B.library.requiresManualExport?'未保存 · 请导出':'未保存修改'):(B.library.requiresManualExport?'已确认下载':'已保存');recoveryState.style.color=dirty?'#ffce84':'';recoveryState.title=B.library.requiresManualExport?(dirty?'刷新会恢复当前工程；请导出工程并确认本机下载完成，作为正式文件保存':'已由你确认此版本下载到本机；重新打开时请导入工程文件'):dirty?'移动不自动保存；生成完成、应用或关闭工程时保存，也可点击保存工程':'当前修改已保存';
+  if(!autoDirectories.has(doc._projectId))autoDirectories.set(doc._projectId,B.library.directory?.());const dirty=B.library.isDirty(doc);recoveryState.textContent=dirty?(B.library.requiresManualExport?'未保存 · 请导出':'未保存修改'):(B.library.requiresManualExport?'已确认下载':'已保存');recoveryState.style.color=dirty?'#ffce84':'';recoveryState.title=B.library.requiresManualExport?(dirty?'刷新会恢复当前工程；请导出工程并确认本机下载完成，作为正式文件保存':'已由你确认此版本下载到本机；重新打开时请导入工程文件'):dirty?'当前修改尚未写入工程。点击「保存工程」保存；导出 PNG 或 PSD 只生成交付文件':'当前修改已保存';
  }
 
  function sync(persist=true){if(!a.get()){recoveryState.textContent='';recoveryState.title=''}const listScroll=layerScroll(),listTop=listScroll.scrollTop,listLeft=listScroll.scrollLeft;const doc=a.get();if(interactionOwner!==doc){interactionOwner=doc;layerAnchor=null;soloState=null}rememberTabProject(doc);if(a.kind==='web'){const board=document.getElementById('artboard'),bg=doc?.background;board?.classList.toggle('is-transparent-board',!!doc&&(!bg||typeof bg==='object'&&(bg.a??1)===0))}if(!doc){initialDoc=null;initialKey=null;initialBaseline=null}else if(!busy()){if(!doc._projectId)doc._projectId=B.id();if(initialKey!==doc._projectId)setInitial(doc)}if(a.kind==='image'&&doc)setInitial(doc);resetButton.disabled=busy()||!initialDoc||!doc;if(saveInitialButton)saveInitialButton.disabled=busy()||!doc?.nodes?.length;resetButton.title=a.kind==='image'&&!initialDoc?'尚未设置初始，请先点击“保存为初始”':'恢复保存的初始图层和布局，可撤销';selectMode.disabled=busy()||!doc;const map=entries();for(const id of ids)if(!map.has(id))ids.delete(id);const primary=a.primary();if(!primary)ids.clear();if(primary&&map.has(primary)&&!ids.has(primary)){ids.clear();ids.add(primary)}bar.querySelector('.studio-count').textContent=ids.size?'已选 '+ids.size+' 层':'Shift 连选 · Ctrl 增减选择';for(const b of bar.querySelectorAll('button'))b.disabled=busy()||(!doc&&!['projects'].includes(b.dataset.action))||(!ids.size&&['group','ungroup','align-menu','export'].includes(b.dataset.action));if(regionButton){regionButton.disabled=busy()||!doc||!a.canSelect()||!(doc.comparisonSource||doc.source);if(regionButton.disabled)setRegionMode(false)}libraryButton.disabled=busy();historyButton.disabled=busy()||!doc;decorate();listScroll.scrollTop=listTop;listScroll.scrollLeft=listLeft;overlay();stylePanel?.sync();window.syncWebUI?.();if(persist)save()}
@@ -278,5 +296,5 @@ window.ShijieStudio={
  window.addEventListener('resize',overlay);document.addEventListener('scroll',overlay,true);new ResizeObserver(overlay).observe(viewport);
  function setImageEditing(value){imageEditing=!!value;setRegionMode(false);closeMenu();for(const el of document.querySelectorAll('.app-header,.layer-bottom,#layer-list,.studio-bar,.document-actions,.history-tools'))el.inert=imageEditing;if(imageEditing&&a.kind==='image'&&typeof setTool==='function')setTool('select');overlay()}
  const api={setImageEditing,isImageEditing:()=>imageEditing,sync,scheduleRecovery:save,confirmDiscard,setInitial,select,ids,roots,run,overlay,saveProject,saveCheckpoint,isBusy:busy,flush:async(options={})=>{clearTimeout(saveTimer);if(options.leaving===true&&B.library.requiresManualExport){if(!await confirmDiscard())throw Error('未保存工程仍在当前页面，请完成导出后重试');return}return options.leaving===true?saveBeforeLeaving():saveCheckpoint('离开工程')},adapter:a};
- const requested=new URLSearchParams(location.search).get('project');api.ready=restoreTabProject(requested);window.addEventListener('pagehide',()=>{clearTimeout(saveTimer);rememberTabProject(a.get());reloadRecovery?.flush().catch(()=>{});});document.addEventListener('visibilitychange',()=>{if(document.hidden&&a.get()&&!busy())saveCheckpoint('离开工作区').catch(()=>{})});window.addEventListener('beforeunload',warnBeforeUnload);sync(false);return api;
+ const requested=new URLSearchParams(location.search).get('project');api.ready=restoreTabProject(requested);window.addEventListener('pagehide',()=>{clearTimeout(saveTimer);rememberTabProject(a.get());reloadRecovery?.flush().catch(()=>{});});document.addEventListener('visibilitychange',()=>{if(document.hidden)reloadRecovery?.flush().catch(()=>{})});window.addEventListener('beforeunload',warnBeforeUnload);sync(false);return api;
 }};

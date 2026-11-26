@@ -47,6 +47,25 @@ class SharedRoutingAPI(TestCase):
  def test_codex_capability_does_not_block_external_image_channel(self):
   value={'image':png(),'width':4,'height':3,'title':'audit','projectId':'audit','layers':[{'name':'主体','instruction':'完整主体','box':{'x':0,'y':0,'width':4,'height':3}}]}
   response=self.client.post('/api/engine/assistant/split',value,content_type='application/json');self.assertEqual(response.status_code,202,response.content)
+ def test_same_project_split_reuses_running_job_and_scopes_by_owner(self):
+  value={'image':png(),'width':4,'height':3,'title':'audit','projectId':'split-repeat',
+         'layers':[{'name':'主体','instruction':'完整主体','box':{'x':0,'y':0,'width':4,'height':3}}]}
+  path='/api/engine/assistant/split'
+  response=self.client.post(path,value,content_type='application/json')
+  self.assertEqual(response.status_code,202,response.content)
+  ident=response.json()['id']
+  Job.objects.filter(pk=ident).update(status='running')
+  reused=self.client.post(path,value,content_type='application/json')
+  self.assertEqual(reused.status_code,202,reused.content)
+  self.assertEqual(reused.json(),{'id':ident,'reused':True})
+  different=self.client.post(path,{**value,'stage':'vector'},content_type='application/json')
+  self.assertEqual(different.status_code,409,different.content)
+  self.assertEqual(different.json()['code'],'PROJECT_SPLIT_ACTIVE')
+  self.assertEqual(Job.objects.count(),1)
+  from generation_stages import split_scope
+  from shijie.pipeline.views import active_project_split
+  self.assertIsNone(active_project_split(self.b,{'project':value['projectId'],'scope':split_scope(value)}))
+  self.assertEqual(self.other.get('/api/engine/jobs/'+ident).status_code,404)
  def test_no_task_is_created_while_worker_offline(self):
   self.service.heartbeat=None;self.service.save()
   response=self.client.post('/api/engine/assistant/jobs',self.plan(),content_type='application/json');self.assertEqual(response.status_code,503);self.assertFalse(Job.objects.exists())
