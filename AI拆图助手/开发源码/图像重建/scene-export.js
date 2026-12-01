@@ -202,7 +202,42 @@ export async function figmaSvg(s){
  return `<svg xmlns="http://www.w3.org/2000/svg" width="${s.width}" height="${s.height}" viewBox="0 0 ${s.width} ${s.height}">${grouped(s,nodes,parts,(g,children)=>layerHidden(g)?'':styleSvg('<g id="'+esc(String(g.name||g.id).replace(/[^\p{L}\p{N}_-]+/gu,'_')+'_'+g.id)+'" data-group="'+esc(g.id)+'" opacity="'+(g.opacity??1)+'"><title>'+esc(g.name||g.id)+'</title>'+children.join('')+'</g>',g,groupBounds(s,g))).join('')}</svg>`;
 }
 
-export function figma(s){validate(s);const visible=allNodes(s),layers=visible.map(n=>{const base={name:n.name||n.text||n.id,x:n.x,y:n.y,width:n.width,height:n.height,opacity:n.opacity??1};if(n.type==='text')return {...base,type:'text',text:n.text,textStroke:n.stroke?color(n.stroke):null,textStrokeWidth:n.strokeWidth||0,fontFamily:n.fontFamily||'Microsoft YaHei',fontStyle:n.fontStyle||'normal',fontSize:n.fontSize,fontWeight:n.fontWeight||400,lineHeight:textLeading(n),height:Math.max(n.height,n.fontSize*1.5),color:color(n.fill)};if(n.type==='image')return {...base,type:'image',image:n.src};if(n.type==='rect')return {...base,type:'box',background:color(n.fill),radii:[1,1,1,1].map(()=>n.radius||0),children:[]};return {...base,type:'svg',svg:'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 '+n.width+' '+n.height+'"><path fill="'+n.fill+'" fill-rule="evenodd" d="'+geometry(n)+'"/></svg>'};});const children=grouped(s,visible,layers,(g,children)=>{const x=Math.min(...children.map(n=>n.x)),y=Math.min(...children.map(n=>n.y));return {type:'box',name:g.name||'分组',x,y,width:Math.max(...children.map(n=>n.x+n.width))-x,height:Math.max(...children.map(n=>n.y+n.height))-y,children,clip:false,background:null}});return {format:'gugu-page-to-figma',version:1,title:s.title,width:s.width,height:s.height,root:{type:'box',name:s.title,x:0,y:0,width:s.width,height:s.height,children},sceneMetadata:{edges:s.edges,groups:s.groups,source:s.provenance},warnings:['文字和形状可编辑；字体为估计值，请对照原图校对。流程关系保存在工程 JSON。']};}
+export function figmaVisibleNodes(s){
+ const groups=new Map((s.groups||[]).map(g=>[g.id,g])),hidden=new Set();
+ function hide(id){
+  if(hidden.has(id))return;
+  hidden.add(id);
+  for(const child of groups.get(id)?.children||[])hide(child);
+ }
+ for(const g of groups.values())if(layerHidden(g))hide(g.id);
+ for(const n of s.nodes)if(layerHidden(n))hidden.add(n.id);
+ const visible=allNodes({...s,edges:[]}).filter(n=>!hidden.has(n.id));
+ (s.edges||[]).forEach((edge,index)=>{
+  if(hidden.has(edge.from)||hidden.has(edge.to))return;
+  const node=edgeNode(s,edge,index);
+  if(node)visible.push(node);
+ });
+ return visible;
+}
+export function figma(s){
+ validate(s);
+ const visible=figmaVisibleNodes(s);
+ const layers=visible.map(n=>{
+  const base={name:n.name||n.text||n.id,x:n.x,y:n.y,width:n.width,height:n.height,opacity:n.opacity??1};
+  if(n.type!=='image'&&n.gradient)base.gradient=normalizeGradient(n.gradient);
+  if(n.type==='text')return {...base,type:'text',text:n.text,textStroke:n.stroke?color(n.stroke):null,textStrokeWidth:n.strokeWidth||0,fontFamily:n.fontFamily||'Microsoft YaHei',fontStyle:n.fontStyle||'normal',fontSize:n.fontSize,fontWeight:n.fontWeight||400,lineHeight:textLeading(n),height:Math.max(n.height,n.fontSize*1.5),color:color(n.fill)};
+  if(n.type==='image')return {...base,type:'image',image:n.src};
+  if(n.type==='rect')return {...base,type:'box',background:color(n.fill),radii:[1,1,1,1].map(()=>n.radius||0),children:[]};
+  const path=nodeSvgBase({...n,x:0,y:0,opacity:1});
+  return {...base,type:'svg',svg:'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 '+n.width+' '+n.height+'">'+path+'</svg>'};
+ });
+ const children=grouped(s,visible,layers,(g,children)=>{
+  if(layerHidden(g)||!children.length)return null;
+  const x=Math.min(...children.map(n=>n.x)),y=Math.min(...children.map(n=>n.y));
+  return {type:'box',name:g.name||'分组',x,y,width:Math.max(...children.map(n=>n.x+n.width))-x,height:Math.max(...children.map(n=>n.y+n.height))-y,children,clip:false,background:null,opacity:g.opacity??1};
+ });
+ return {format:'gugu-page-to-figma',version:1,title:s.title,width:s.width,height:s.height,root:{type:'box',name:s.title,x:0,y:0,width:s.width,height:s.height,children},sceneMetadata:{edges:s.edges,groups:s.groups,source:s.provenance},warnings:['文字和形状可编辑；字体为估计值，请对照原图校对。流程关系保存在工程 JSON。']};
+}
 export async function loadImage(src){
  const expected=typeof src==='string'&&imageURI.test(src)?imageMetadata(src):null;if(expected)assertImageDecodeCapacity(expected,'图片');
  let im;if(globalThis.ShijieNodeCanvas)im=await globalThis.ShijieNodeCanvas.loadImage(src);else{im=new Image();im.src=src;await im.decode()}

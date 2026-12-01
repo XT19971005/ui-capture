@@ -7,3 +7,5 @@
 .recognition-mode{display:grid;gap:8px;margin-bottom:12px;font-size:13px}.recognition-mode select{width:100%;min-height:36px;font-size:13px}
 
 .codex-dialog{width:440px;max-width:90vw;border:1px solid #645477;border-radius:12px;background:#20212b;color:#eee;padding:22px;line-height:1.7}.codex-dialog::backdrop{background:#0009}.codex-heading,.codex-actions{display:flex;align-items:center;justify-content:space-between;gap:12px}.codex-heading strong{font-size:17px}.codex-dialog a{color:#b9a3f8}.codex-dialog .tip{margin-top:20px}
+
+#image-import-error{flex:none;margin:0;padding:8px 14px;color:#ffd6c8;background:#3a2729;border-inline-start:3px solid #ef977c;font-size:13px;line-height:1.5;overflow-wrap:anywhere}

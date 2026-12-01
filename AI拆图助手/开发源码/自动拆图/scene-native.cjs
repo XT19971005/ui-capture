@@ -19761,6 +19761,7 @@ __export(scene_export_exports, {
   esc: () => esc,
   figma: () => figma,
   figmaSvg: () => figmaSvg,
+  figmaVisibleNodes: () => figmaVisibleNodes,
   geometry: () => geometry,
   gradientData: () => gradientData2,
   groupBounds: () => groupBounds,
@@ -20351,18 +20352,39 @@ async function figmaSvg(s) {
   }
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${s.width}" height="${s.height}" viewBox="0 0 ${s.width} ${s.height}">${grouped(s, nodes, parts, (g, children) => layerHidden(g) ? "" : styleSvg('<g id="' + esc(String(g.name || g.id).replace(/[^\p{L}\p{N}_-]+/gu, "_") + "_" + g.id) + '" data-group="' + esc(g.id) + '" opacity="' + (g.opacity ?? 1) + '"><title>' + esc(g.name || g.id) + "</title>" + children.join("") + "</g>", g, groupBounds(s, g))).join("")}</svg>`;
 }
+function figmaVisibleNodes(s) {
+  const groups = new Map((s.groups || []).map((g) => [g.id, g])), hidden = /* @__PURE__ */ new Set();
+  function hide(id) {
+    if (hidden.has(id)) return;
+    hidden.add(id);
+    for (const child of groups.get(id)?.children || []) hide(child);
+  }
+  for (const g of groups.values()) if (layerHidden(g)) hide(g.id);
+  for (const n of s.nodes) if (layerHidden(n)) hidden.add(n.id);
+  const visible = allNodes({ ...s, edges: [] }).filter((n) => !hidden.has(n.id));
+  (s.edges || []).forEach((edge, index) => {
+    if (hidden.has(edge.from) || hidden.has(edge.to)) return;
+    const node = edgeNode(s, edge, index);
+    if (node) visible.push(node);
+  });
+  return visible;
+}
 function figma(s) {
   validate(s);
-  const visible = allNodes(s), layers = visible.map((n) => {
+  const visible = figmaVisibleNodes(s);
+  const layers = visible.map((n) => {
     const base = { name: n.name || n.text || n.id, x: n.x, y: n.y, width: n.width, height: n.height, opacity: n.opacity ?? 1 };
+    if (n.type !== "image" && n.gradient) base.gradient = normalizeGradient(n.gradient);
     if (n.type === "text") return { ...base, type: "text", text: n.text, textStroke: n.stroke ? color(n.stroke) : null, textStrokeWidth: n.strokeWidth || 0, fontFamily: n.fontFamily || "Microsoft YaHei", fontStyle: n.fontStyle || "normal", fontSize: n.fontSize, fontWeight: n.fontWeight || 400, lineHeight: textLeading(n), height: Math.max(n.height, n.fontSize * 1.5), color: color(n.fill) };
     if (n.type === "image") return { ...base, type: "image", image: n.src };
     if (n.type === "rect") return { ...base, type: "box", background: color(n.fill), radii: [1, 1, 1, 1].map(() => n.radius || 0), children: [] };
-    return { ...base, type: "svg", svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ' + n.width + " " + n.height + '"><path fill="' + n.fill + '" fill-rule="evenodd" d="' + geometry(n) + '"/></svg>' };
+    const path = nodeSvgBase({ ...n, x: 0, y: 0, opacity: 1 });
+    return { ...base, type: "svg", svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ' + n.width + " " + n.height + '">' + path + "</svg>" };
   });
   const children = grouped(s, visible, layers, (g, children2) => {
+    if (layerHidden(g) || !children2.length) return null;
     const x = Math.min(...children2.map((n) => n.x)), y = Math.min(...children2.map((n) => n.y));
-    return { type: "box", name: g.name || "\u5206\u7EC4", x, y, width: Math.max(...children2.map((n) => n.x + n.width)) - x, height: Math.max(...children2.map((n) => n.y + n.height)) - y, children: children2, clip: false, background: null };
+    return { type: "box", name: g.name || "\u5206\u7EC4", x, y, width: Math.max(...children2.map((n) => n.x + n.width)) - x, height: Math.max(...children2.map((n) => n.y + n.height)) - y, children: children2, clip: false, background: null, opacity: g.opacity ?? 1 };
   });
   return { format: "gugu-page-to-figma", version: 1, title: s.title, width: s.width, height: s.height, root: { type: "box", name: s.title, x: 0, y: 0, width: s.width, height: s.height, children }, sceneMetadata: { edges: s.edges, groups: s.groups, source: s.provenance }, warnings: ["\u6587\u5B57\u548C\u5F62\u72B6\u53EF\u7F16\u8F91\uFF1B\u5B57\u4F53\u4E3A\u4F30\u8BA1\u503C\uFF0C\u8BF7\u5BF9\u7167\u539F\u56FE\u6821\u5BF9\u3002\u6D41\u7A0B\u5173\u7CFB\u4FDD\u5B58\u5728\u5DE5\u7A0B JSON\u3002"] };
 }
@@ -20791,6 +20813,7 @@ function resizePath(n, width, height) {
   esc,
   figma,
   figmaSvg,
+  figmaVisibleNodes,
   geometry,
   gradientData,
   groupBounds,

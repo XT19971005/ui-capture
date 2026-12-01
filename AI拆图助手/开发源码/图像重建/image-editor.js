@@ -67,6 +67,7 @@ function splitFeedback(kind,message){
  panel.querySelector('#split-export-psd')?.remove();panel.hidden=false;panel.dataset.state=kind;const failure=/failure/.test(kind),full=String(message??'');$('split-feedback-details')?.remove();$('split-feedback-text').textContent=failure?(kind.startsWith('selected')?'所选图层精修未完成，工程仍在当前页面，可重试。':kind.startsWith('refine')?'精修未完成，完整工程仍在当前页面，可重试。':'拆分未完成 · 已保留 '+(scene?.nodes?.length||0)+' 层 · '+(scene?.nodes?.filter(n=>n.review||n.reviewIssue||n.replacementPending).length||0)+' 层待校对'):full.split(/。|\r?\n/)[0].slice(0,150);syncExportControls();
 }
 function clearProjectFeedback(){
+ setImportError();
  stopSplitClock();status('');const panel=$('split-feedback');if(panel){panel.hidden=true;delete panel.dataset.state}const text=$('split-feedback-text');if(text)text.textContent='';const details=$('split-feedback-details');if(details){details.hidden=true;details.open=false;const full=details.querySelector('pre');if(full)full.textContent=''}const exported=$('image-export-status');if(exported){exported.textContent='';exported.title=''}
 }
 
@@ -130,17 +131,36 @@ function phaseWaiting(){const st=scene?._generationStages;return !!(st&&scene._p
 function refresh(){if(!scene)return;if(phaseWaiting()&&!splitClock)clearProjectFeedback();const feedback=document.getElementById('split-feedback');if(splitIncomplete()&&!phaseWaiting()&&!busy&&feedback&&!feedback.hidden&&['failure','partial'].includes(feedback.dataset.state))document.getElementById('split-feedback-text').textContent='拆分未完成 · 已保留 '+scene.nodes.length+' 层 · '+scene.nodes.filter(n=>n.review||n.reviewIssue||n.replacementPending).length+' 层待校对';if(splitIncomplete()&&!phaseWaiting()&&!busy&&(!document.getElementById('split-feedback')||document.getElementById('split-feedback').hidden))splitFeedback('failure','拆分尚未完成，当前页面保留 '+scene.nodes.length+' 个图层，可继续拆分。');if(!splitIncomplete()&&scene.recognition?.refineTiming&&!busy&&(!document.getElementById('split-feedback')||document.getElementById('split-feedback').hidden))splitFeedback(needsReview(scene)?'review':'success','精修完成'+(needsReview(scene)?' · 需校对':'')+completionNote(scene)+'。可下载 PSD。');$('document-title').textContent=scene.title||'图片重建';const badge=document.querySelector('.document-bar .doc-tag');if(badge)badge.textContent=splitIncomplete()?'可继续拆分':needsReview(scene)?'需校对':'编辑';$('empty').hidden=true;$('board').hidden=false;paint();renderList();props();recognitionSummary();window.studio?.sync();}
 function report(){if(scene.recognition?.automatic||scene.recognition?.assistantDirected||scene.recognition?.refineTiming){const review=needsReview(scene),timing=scene.recognition.refineTiming||scene.recognition.timing,when=timing?' · '+new Date(timing.completedAt).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit',hour12:false})+' · 总耗时 '+splitDuration(timing.elapsedMs):'',current=scene.nodes.filter(n=>!n.versionArchived);status(`${scene.recognition.refineTiming?(review?'精修完成，需校对':'精修完成'):(notReviewed()?'首遍拆分结束，未检查':review?'拆分结束，待校对':'智能拆图完成')}${when}：${current.filter(n=>n.type==='text').length} 个文字，${current.filter(n=>['path','rect','ellipse'].includes(n.type)).length} 个形状，${current.filter(n=>n.type==='image'&&n.assetKind&&n.assetKind!=='background').length} 个图片素材。`);return}const texts=scene.nodes.filter(n=>n.type==='text'),pending=texts.filter(n=>n.replacementPending).length;status(`识别出 ${texts.length} 个文字、${scene.nodes.filter(n=>['path','rect','ellipse'].includes(n.type)).length} 个纯色形状。${pending} 个文字待确认替换；人物与复杂纹理仍保留图片。`);}
 async function download(data,type,name){const url=URL.createObjectURL(new Blob([data],{type}));const filename=name.replace(/[\\/:*?"<>|\x00-\x1f]/g,'-').slice(0,160);try{if(globalThis.chrome?.downloads)await chrome.downloads.download({url,filename,saveAs:true});else{const a=document.createElement('a');a.href=url;a.download=filename;a.click();}}finally{setTimeout(()=>URL.revokeObjectURL(url),60000);}}
-function fileData(file){return new Promise((resolve,reject)=>{const r=new FileReader();r.onload=()=>resolve(r.result);r.onerror=reject;r.readAsDataURL(file);});}
+function fileData(file){return new Promise((resolve,reject)=>{const r=new FileReader();r.onload=()=>resolve(r.result);r.onerror=()=>reject(Error('无法读取文件，请重新选择图片。'));r.readAsDataURL(file);});}
+function setImportError(message=''){
+ const notice=$('image-import-error');
+ notice.hidden=!message;
+ notice.textContent=message;
+}
 async function importImage(file){
- if(file&&!busy&&window.studio&&!await window.studio.confirmDiscard())return;
- if(!file||busy)return;clearProjectFeedback();const id=++task;setBusy(true);status('正在读取图片…');
+ if(!file||busy)return;
+ if(!/^image\/(png|jpeg|webp)$/.test(file.type)){
+  setImportError('无法导入此格式，请选择 PNG、JPG 或 WebP 图片。');
+  return;
+ }
+ if(file.size>25*1024*1024){
+  setImportError('图片超过 25 MB，请压缩后再导入。');
+  return;
+ }
+ if(window.studio&&!await window.studio.confirmDiscard())return;
+ if(busy)return;
+ clearProjectFeedback();const id=++task;setBusy(true);status('正在读取图片…');
  let importedScene=null;
  try{
-  if(!/^image\/(png|jpeg|webp)$/.test(file.type)||file.size>25*1024*1024)throw Error('请选择 25 MB 以内的 PNG、JPG 或 WebP 图片');
   const src=await fileData(file),im=await S.loadImage(src);if(task!==id)return;
   const ratio=Math.min(1,2048/im.width,2048/im.height,Math.sqrt(3000000/(im.width*im.height))),w=Math.round(im.width*ratio),h=Math.round(im.height*ratio),c=document.createElement('canvas');c.width=w;c.height=h;c.getContext('2d').drawImage(im,0,0,w,h);const source=c.toDataURL('image/png');
   ShijieSmartSplit.releaseSession(scene);checkpoint('导入图片');scene={format:'shijie-scene',version:2,title:file.name.replace(/\.[^.]+$/,''),_titleSource:'import',width:w,height:h,source,originalSource:src,originalSize:{width:im.width,height:im.height},provenance:'user-image',nodes:[{id:uid(),name:'导入原图',type:'image',x:0,y:0,width:w,height:h,src:source,locked:true}],edges:[]};selected=null;$('view').value='design';refresh();await persist();importedScene=scene;status('已导入图片'+(ratio<1?'，工作图已缩小。':'。'));
- }catch(e){if(task===id)status(e.message)}finally{if(task===id)setBusy(false)}
+ }catch(e){
+  if(task===id){
+   const message=e?.name==='EncodingError'||!e?.message?'无法读取图片内容，请确认文件完好后重试。':e.message;
+   setImportError('导入失败：'+message);
+  }
+ }finally{if(task===id)setBusy(false)}
  if(!importedScene)return;
  if(!window.ShijieOriginalAnnotations?.open&&document.readyState==='loading'){
   await new Promise(resolve=>document.addEventListener('DOMContentLoaded',resolve,{once:true}));
@@ -241,7 +261,34 @@ $('viewport').addEventListener('pointermove',e=>{if(imagePan){$('viewport').scro
 for(const name of ['pointerup','pointercancel'])$('viewport').addEventListener(name,()=>{imagePan=null;$('viewport').classList.remove('panning')});
 $('viewport').addEventListener('wheel',e=>{if(!(e.ctrlKey||e.metaKey)||!scene)return;e.preventDefault();const next=Math.max(.002,Math.min(8,scale*Math.exp(-e.deltaY*.002))),z=$('zoom');let custom=z.querySelector('[data-custom]');if(!custom){custom=new Option();custom.dataset.custom='true';z.add(custom)}custom.value=String(next);custom.textContent=Math.round(next*100)+'%';z.value=String(next);const r=$('viewport').getBoundingClientRect();fit(true,{x:e.clientX-r.left,y:e.clientY-r.top})},{passive:false});
 $('image-export-run').onclick=async()=>{if(!scene||exporting)return;const owner=scene,format=$('image-export-format').value,selection=$('image-export-scope').value==='selected';const notify=message=>{if(scene===owner)exportNotice(message)};exporting=true;syncExportControls();try{const ids=window.studio?.roots()||[];if(selection&&!ids.length)throw Error('请先选择要导出的图层');const doc=structuredClone(selection?window.studio.adapter.selectionData(ids,0,format==='psd'):scene);if(!selection)await ShijieImageReplacement.frameExport(doc);ShijieSmartSplit.assertExportable(doc,format);S.validate(doc);if(format==='figma'){notify('正在准备 Figma 原生图层…');const result=await ShijieFigmaWeb.copy(doc);notify('已复制分层工程，请到 Figma 网页画布按 Ctrl+V。'+result.warnings);return;}notify('正在准备 '+format.toUpperCase()+' 快照…');let data,type;if(format==='png'){const im=await S.loadImage('data:image/svg+xml;charset=utf-8,'+encodeURIComponent(S.svg(doc))),c=document.createElement('canvas');c.width=doc.width;c.height=doc.height;c.getContext('2d').drawImage(im,0,0);data=await new Promise(r=>c.toBlob(r,'image/png'));type='image/png'}else{data=format==='psd'?(await ShijieSmartSplit.downloadPsd(doc)||await S.psd(doc)):format==='svg'?await S.figmaSvg(doc):await S[format](doc);if(format==='figma'){data=JSON.stringify(data,null,2);if(new Blob([data]).size>35*1024*1024)throw Error('Figma分层数据超过35MB，请选择部分图层分批导出。');}type={psd:'image/vnd.adobe.photoshop',figma:'application/json',svg:'image/svg+xml',html:'text/html'}[format]}await download(data,type,(String(doc.title||'').trim()||'未命名工程')+(format==='figma'?'.figma.json':'.'+format));const message=format.toUpperCase()+' 快照下载已发起。';notify(message)}catch(e){notify('导出未完成：'+e.message)}finally{exporting=false;syncExportControls()}};
-function exportInfo(){const format=$('image-export-format').value;$('image-export-run').textContent=format==='figma'?'复制到 Figma':'导出';const ids=new Set(window.studio?.adapter.leafIds?.(window.studio.roots())||[]),nodes=scene?.nodes?.filter(n=>$('image-export-scope').value!=='selected'||ids.has(n.id))||[],counts={text:0,vector:0,image:0,pending:0};for(const n of nodes){if(n.type==='text')counts.text++;else if(['rect','ellipse','path'].includes(n.type))counts.vector++;else if(n.type==='image')counts.image++;if(n.review||n.reviewIssue||n.replacementPending||n.pendingGeneration)counts.pending++}const base={png:'保留透明区域。',psd:'文字层可改字，形状层可编辑；图片层保留位图。',figma:'点击复制分层，再到 Figma 网页画布按 Ctrl+V。普通文字可编辑；图片、矢量独立分层，无需安装插件。文字使用兼容字体，可在 Figma 内调整。',svg:'整份导入 Figma 桌面或网页版；文字保留为高清图片，其它矢量和图片独立分层。',html:'保留文字与图层结构，不包含原网站后台功能。'}[format];$('image-export-info').textContent=base+(scene?' 当前范围：'+counts.text+' 文字 · '+counts.vector+' 形状 · '+counts.image+' 图片'+'。':'');} 
+function exportInfo(){
+ const format=$('image-export-format').value;
+ $('image-export-run').textContent=format==='figma'?'复制到 Figma':'导出';
+ let nodes=scene?.nodes||[];
+ if(scene){
+  const selectedOnly=$('image-export-scope').value==='selected';
+  const ids=selectedOnly?new Set(window.studio?.adapter.leafIds?.(window.studio.roots())||[]):null;
+  if(ids)nodes=nodes.filter(n=>ids.has(n.id));
+  if(format==='figma'){
+   const scope=ids?{...scene,nodes,background:null,edges:(scene.edges||[]).filter(e=>ids.has(e.from)&&ids.has(e.to))}:scene;
+   nodes=S.figmaVisibleNodes(scope);
+  }
+ }
+ const counts={text:0,vector:0,image:0};
+ for(const n of nodes){
+  if(n.type==='text')counts.text++;
+  else if(n.type==='image')counts.image++;
+  else if(['rect','ellipse','path'].includes(n.type))counts.vector++;
+ }
+ const hint={
+  png:'保留透明区域。',
+  psd:'文字层可改字，形状层可编辑；图片层保留位图。',
+  figma:'复制后到 Figma 画布按 Ctrl+V。文字可编辑，使用兼容字体。',
+  svg:'整份导入 Figma 桌面或网页版；文字保留为高清图片，其它矢量和图片独立分层。',
+  html:'保留文字与图层结构，不包含原网站后台功能。'
+ }[format];
+ $('image-export-info').textContent=hint+(scene?' 当前范围：'+counts.text+' 文字 · '+counts.vector+' 形状 · '+counts.image+' 图片。':'');
+}
 function originalAssetDownload(doc,ids){
  if(ids.length!==1)return null;
  const node=doc?.nodes?.find(n=>n.id===ids[0]);if(node?.type!=='image')return null;
