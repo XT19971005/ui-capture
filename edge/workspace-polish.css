@@ -93,6 +93,7 @@
 @media(max-width:1320px){.unified-workbench .app-header.single-module,.unified-workbench .app-header.single-module:has(>.url-capture){grid-template-columns:160px 190px minmax(140px,1fr) 174px!important}.unified-workbench .app-header>.header-actions{width:174px}}
 @media(max-width:1100px){.unified-workbench .view-tools #actual{display:none}}
 @media(max-width:960px){.unified-workbench .app-header.single-module,.unified-workbench .app-header.single-module:has(>.url-capture){grid-template-columns:160px 190px 1fr!important}.unified-workbench .app-header>:is(.url-capture,.image-intake){justify-self:center}}
+.unified-workbench #inspector-edit #properties.image-layer-selected{display:none!important}
 .unified-workbench #properties:not([hidden]){display:flow-root}.unified-workbench #properties>.property-heading{display:flex;align-items:flex-start;justify-content:space-between}
 .unified-workbench :is(#design-panel,#inspector-edit):not([hidden]){display:flow-root}
 .legacy-project-row{display:flex;align-items:center;gap:14px;margin-top:14px}.legacy-project-row span{min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.legacy-project-row button{flex:none}.view-settings-content{max-height:calc(100vh - 180px);overflow:auto}
@@ -328,8 +329,7 @@ body.unified-workbench{--workflow-accent:#8c70d8;--workflow-border:#343746;--wor
 .unified-workbench .document-actions button{min-height:32px;padding:6px 12px;border:1px solid var(--workflow-border);border-radius:7px;background:#242733;color:#d5d7e2;font-size:12px;box-shadow:none}
 .unified-workbench .document-actions #auto-annotate-primary{background:#8869cf;border-color:#a38add;color:white;font-weight:600;order:-2}
 .unified-workbench .document-actions #auto-annotate-primary:hover:not(:disabled){background:#997ade}
-.unified-workbench .document-actions #original-annotations-toggle{order:-1;background:#242733;color:#bcb5d1}
-.unified-workbench .document-actions #original-annotations-toggle[aria-expanded=true]{background:#363044;color:#e4d7ff;border-color:#74608e}
+.unified-workbench .document-actions #original-annotations-toggle{order:-1}
 .unified-workbench #recognize[hidden],.unified-workbench #split-engine{display:none!important}
 .unified-workbench .document-actions button:disabled{opacity:.45;cursor:default}
 .unified-workbench .header-actions #save-project{background:#242733;color:#c6c8d5;border-color:#3b3e4e;box-shadow:none}
@@ -341,13 +341,39 @@ body.unified-workbench{--workflow-accent:#8c70d8;--workflow-border:#343746;--wor
 .unified-workbench .properties :is(input,select,textarea){background:#171a22;border-color:#373b49;border-radius:6px;color:#dddfea}
 .unified-workbench .properties :is(input,select,textarea):focus-visible,.unified-workbench button:focus-visible{outline:2px solid #ab90e8;outline-offset:2px}
 .unified-workbench .bar-hint{color:#9397a9;font-size:11px}
-@media(min-width:1321px){body.unified-workbench:not(.web-workbench) .workspace{grid-template-columns:212px minmax(300px,1fr) 300px!important}}
-@media(min-width:961px) and (max-width:1320px){body.unified-workbench:not(.web-workbench) .workspace{grid-template-columns:190px minmax(260px,1fr) 280px!important}}
+@media(min-width:1321px){body.unified-workbench:not(.web-workbench) .workspace{grid-template-columns:var(--layer-panel-width,212px) minmax(300px,1fr) 300px!important}}
+@media(min-width:961px) and (max-width:1320px){body.unified-workbench:not(.web-workbench) .workspace{grid-template-columns:var(--layer-panel-width,190px) minmax(260px,1fr) 280px!important}}
 
 /* Keep annotation, generation and sizing actions visually separate. */
-.unified-workbench .document-actions #calibrate-split-size{margin-inline-start:20px}
+.unified-workbench .document-actions #repair-order{margin-inline-start:20px}
 
 body.unified-workbench .app-header .project-controls>#clear-image{width:80px!important;min-width:80px!important;max-width:80px!important;flex:0 0 80px!important;height:34px!important;padding:6px 10px!important}
 
 /* Mode entries grow with their labels; the assistant occupies the next real grid column. */
 body.unified-workbench .app-header>.workspace-switch{width:max-content;max-width:none;min-width:max-content}
+
+.unified-workbench .image-view-modes{display:inline-flex;align-items:center;gap:2px}
+.unified-workbench .image-view-modes button{white-space:nowrap}
+.unified-workbench .image-view-modes button[aria-pressed="true"]{background:#41344e;border-color:#8a6aad;color:#f5efff}
+.unified-workbench #properties .order-buttons[hidden],.unified-workbench #properties label[hidden],.unified-workbench #properties .order-buttons button[hidden],.unified-workbench .view-tools #view[hidden]{display:none!important}
+
+#split-shortcut-guide{position:fixed;inset:auto;margin:0;width:min(430px,calc(100vw - 16px));box-sizing:border-box;padding:15px 18px;overflow:auto;overscroll-behavior:contain;border:1px solid #565161;border-radius:10px;background:#21232d;color:#e8e4ef;box-shadow:0 10px 32px #0006}
+#split-shortcut-guide h3{font-size:15px;margin:0 0 6px}
+#split-shortcut-guide h4{font-size:12px;color:#cbb9e4;margin:12px 0 6px}
+#split-shortcut-guide dl{display:grid;grid-template-columns:max-content 1fr;gap:5px 13px;margin:0;font-size:12px;line-height:1.5}
+#split-shortcut-guide dt{color:#ece6f4;font-variant-numeric:tabular-nums}
+#split-shortcut-guide dd{margin:0;color:#bebbc9}
+
+.unified-workbench .app-header #split-shortcuts{order:4;min-width:0;height:32px;padding:4px 10px}
+.unified-workbench .app-header #assistant-model-settings{order:5}
+.web-workbench .app-header .project-controls{gap:5px!important;padding-right:8px;border-right:1px solid #393745}
+.web-workbench .app-header .header-actions{gap:7px!important}
+.web-workbench .history-tools :is(#undo,#redo,#reset-initial),.web-workbench .view-tools :is(#zoomout,#zoomlabel,#zoomin,#actual,#fit-width,#inspector-toggle),.web-workbench .inspector-tabs{display:none!important}
+.web-workbench #export-panel:popover-open{display:block;position:fixed;inset:auto;margin:0;width:min(320px,calc(100vw - 16px));box-sizing:border-box;overflow:auto;padding:14px;background:#20222c;color:#e8e4ef;border:1px solid #51485f;border-radius:9px;box-shadow:0 10px 30px #0006}
+.web-export-close{float:right}
+.web-workbench #export-panel .inline-view-settings{clear:both}
+.web-workbench #export-panel .workspace-background-settings{display:none}
+body.interaction-mode>.shared-ai-settings:modal{position:fixed;inset:0;margin:auto;width:min(420px,calc(100vw - 32px));max-height:85dvh;overflow:auto}
+
+.web-workbench.unified-workbench .app-header .project-controls>:is(#tab-export,#clear){width:auto!important;min-width:64px;max-width:84px;height:34px;padding:4px 10px!important}
+.web-workbench #tab-export svg{width:16px;height:16px}

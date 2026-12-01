@@ -169,6 +169,7 @@ def _process(source,title,progress,cancelled,original_source,home,on_scene=lambd
  from collections import Counter
  repeated=Counter(n.get('reuseEntityId') for n in result['nodes'] if n.get('reuseEntityId'))
  approved_instances={}
+ working_source_hash=hashlib.sha256(source.encode()).hexdigest()
  locked=effective_locked_ids(result)
  for index,node in enumerate(result['nodes']):
   if cancelled():raise InterruptedError('已取消')
@@ -195,6 +196,8 @@ def _process(source,title,progress,cancelled,original_source,home,on_scene=lambd
      candidate['assetReviewStatus']=quality.get('status','NEEDS_REVIEW')
      if candidate['assetReviewStatus']=='PASS':approved_instances[reuse_key]=copy.deepcopy(candidate)
      else:candidate['reviewIssue']='；'.join(quality.get('issues',[])) or '同款底稿尚未通过验收，未复制'
+  if not pending_generation(candidate):
+   candidate['_objectLocation']=node.get('_objectLocation') or {'box':{k:node[k] for k in ('x','y','width','height')},'sourceHash':working_source_hash,'width':im.width,'height':im.height}
   result['nodes'][index]=candidate
   preview()
   if pending_generation(candidate) and 'Codex 连接中断' in str(candidate.get('reviewIssue','')):

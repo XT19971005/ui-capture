@@ -121,3 +121,10 @@ html.interaction-restoring #interaction-loading{display:grid;height:calc(100dvh 
 .ip-sound-samples { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
 #interaction-project .ip-sound-samples button { padding: 6px 5px; white-space: nowrap; }
 #interaction-project .ip-sound-samples button:hover:enabled { background: #423355; border-color: #8f74b9; }
+
+body:not(.interaction-mode) #interaction-export{display:none!important}
+body.interaction-mode .app-header #interaction-export{width:auto;min-width:64px;height:34px}
+#interaction-project .ip-controls{align-items:center;flex-wrap:wrap}
+#interaction-project .ip-controls button{min-height:30px;border-radius:6px}
+#interaction-project .ip-toolbar{height:auto;min-height:42px;gap:8px}
+#interaction-project .ip-chat [data-new-chat]{display:none}

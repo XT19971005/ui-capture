@@ -150,8 +150,9 @@ def saved_project(ident):
             check_project_directory(store,request.args.get('directory'))
             from generation_recovery import is_checkpoint,read_checkpoint
             project=read_checkpoint(store,ident) if is_checkpoint(ident) else store.get(ident,wire=True)
+            if isinstance(project,dict) and project.get('wireFormat')=='shijie-image-table':project['job']['reuseProjectImages']=True
             return jsonify(project=project,directory=str(store.root.resolve()))
-        data=decode_job(request.get_json(silent=True))
+        data,_=store.decode_save_request(ident,request.get_json(silent=True))
         check_project_directory(store,data.pop('_expectedDirectory',None))
         expected=data.get('_expectedVersion')
         if expected is not None and (not isinstance(expected,str) or len(expected)>160):raise ValueError('工程版本无效')
@@ -166,7 +167,7 @@ def saved_project(ident):
                 from generation_recovery import retire_saved_recovery
                 retire_saved_recovery(store,ident)
             except (OSError,ValueError,KeyError):pass # Keep the safety copy on uncertainty.
-        return jsonify(project=saved,directory=str(store.root.resolve()))
+        return jsonify(project={**saved,'reuseProjectImages':True},directory=str(store.root.resolve()))
     except ProjectConflict as error:return jsonify(error=str(error)),409
     except FileNotFoundError:return jsonify(error='本地工程不存在或已被删除'),404
     except (ValueError,TypeError,RecursionError) as error:return jsonify(error=str(error) or '本地工程内容无效'),400

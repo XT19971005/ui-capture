@@ -28,7 +28,7 @@
   if(studio?.isBusy()||interaction?.isAnalyzing?.()){status('当前操作尚未完成，请完成或取消后切换。');return}
   nav.setAttribute('aria-busy','true');
   try{
-   await studio?.adapter.flush?.();await studio?.flush({leaving:true});
+   await studio?.adapter.flush?.();await studio?.flush({leaving:true,navigating:true});
    const next=new URL(link.href,location.href);next.searchParams.set('workspace',link.dataset.mode||'image');location.href=next.href;
   }catch(error){status('切换未完成：'+error.message);nav.removeAttribute('aria-busy')}
  });

@@ -85,7 +85,7 @@ def validate_replacement(scene,replacement):
  if not isinstance(scene,dict) or not isinstance(scene.get('nodes'),list) or not isinstance(replacement,dict) or set(replacement)-{'targetId','region','selection','prompt','reference','intent','task','annotations'}:raise ValueError('替换参数无效')
  if 'intent' in replacement and replacement['intent']!='generate':raise ValueError('不支持的图片生成意图')
  intent=replacement.get('intent')
- if 'task' in replacement and replacement['task']!='remove' and (replacement['task']!='extract' or intent!='generate' or not replacement.get('reference')):raise ValueError('提取独立素材需要专用空白画布和参考图')
+ if 'task' in replacement and replacement['task'] not in ('remove','extend-background') and (replacement['task']!='extract' or intent!='generate' or not replacement.get('reference')):raise ValueError('提取独立素材需要专用空白画布和参考图')
  ident=replacement.get('targetId');prompt=replacement.get('prompt','');reference=replacement.get('reference')
  if not isinstance(ident,str) or not ident or len(ident)>160:raise ValueError('请选择一个图片图层')
  matches=[n for n in scene['nodes'] if isinstance(n,dict) and n.get('id')==ident]
@@ -108,6 +108,11 @@ def validate_replacement(scene,replacement):
  if reference is not None and (not isinstance(reference,dict) or set(reference)-{'src','region'} or not reference.get('src')):raise ValueError('替换参考图参数无效')
  if not prompt.strip() and reference is None:raise ValueError('请输入替换描述或上传参考图')
  target=_image(node.get('src'));region=_region(replacement.get('region'),target.size)
+ if replacement.get('task')=='extend-background':
+  if node.get('assetKind')!='background' or intent or region is not None or replacement.get('selection') is not None or reference is not None or replacement.get('annotations') is not None:raise ValueError('背景续补需要单一、完整的已拆背景图层')
+  if node.get('rotation') or node.get('displayMask') or node.get('layerStyle') or target.getchannel('A').getextrema()!=(255,255):raise ValueError('背景续补需要无旋转、蒙版及样式的完整不透明底稿')
+  sx,sy=node['width']/target.width,node['height']/target.height
+  if min(sx,sy)<=0 or abs(sx-sy)>.01*max(sx,sy):raise ValueError('背景图层比例已改变，请先恢复等比尺寸')
  if intent=='generate':
   # Fresh assets use only the dedicated blank canvas; never reinterpret an
   # existing source layer or partial selection as permission to generate anew.
@@ -189,6 +194,17 @@ def _process(source,title,progress,cancelled,original_source,home,resume_scene,r
   ew=before.width+2*expand_left;eh=before.height+2*expand_top
   if ew*eh>36000000 or max(ew,eh)>6000:raise ValueError('向外补全的目标尺寸超过当前画布上限，请明确较小扩展尺寸')
   expanded=Image.new('RGBA',(ew,eh));expanded.paste(before,(expand_left,expand_top));model_image=expanded
+ extending_background=spec.get('task')=='extend-background'
+ if extending_background:
+  # Use a native landscape/portrait/square frame so the model sees the actual
+  # final border. Keep the existing bitmap at 1:1 in its registered window.
+  a,b=min(((3,2),(1,1),(2,3)),key=lambda shape:abs(math.log(before.width/before.height*shape[1]/shape[0])))
+  unit=min(6000//max(a,b),math.ceil(max(before.width/a,before.height/b)*1.5))
+  ew,eh=unit*a,unit*b
+  expand_left,expand_top=(ew-before.width)//2,(eh-before.height)//2
+  if min(expand_left,expand_top)<1:raise ValueError('已到画布上限，无法按原比例向外补全')
+  model_image=Image.new('RGBA',(ew,eh),(127,127,127,255))
+  model_image.paste(before,(expand_left,expand_top))
  context_size=model_image.size;pad_x=pad_y=0
  transparent=transparent_removal or (spec.get('task')!='remove' and model_image.getchannel('A').getextrema()[0]<255)
  canonical_whole=region is None and (model_image.width==model_image.height or model_image.width*2==model_image.height*3 or model_image.width*3==model_image.height*2)
@@ -235,6 +251,12 @@ def _process(source,title,progress,cancelled,original_source,home,resume_scene,r
   removal_rules=REMOVAL_RULES if transparent_removal else REMOVAL_RULES.replace('空白处透明，禁止涂背景、残留删除对象或标线；','删除处按原有天空、山云及周围背景自然补全，保留完整不透明背景及原有透明画布边距，背景可接触原图片边缘；禁止残留删除对象或标线；')
   prompt=COLOR_PRESERVATION+'第一张是干净目标原图，第二张是同画布的独立彩笔标注。'+removal_rules+layout+'用户要求：'+spec['prompt']+'；保留补充：'+spec['annotations'].get('preserve','')
   if expanding:prompt+='允许完整形体向外补全，旧矩形不是边界。原图位于第一张参考x='+str(pad_x+expand_left)+',y='+str(pad_y+expand_top)+'，原尺寸'+str(before.width)+'×'+str(before.height)+'；保持原内容原位原比例，只补真正缺失/遮挡并按要求去件。新内容可延伸到周围透明新增区域，完整外缘不得贴边截断，禁止缩小主体塞回旧框。'
+ elif extending_background:
+  from background_extent import object_brief
+  prompt=(f'第一张是需要完成的整幅画布 {model_image.width}×{model_image.height}。中间位于 ({expand_left},{expand_top}) 的 {before.width}×{before.height} 原画是已拆出的干净背景。'
+          '固定原画内所有物体的位置、比例、方向和造型；原画内的像素将原位保留。在四周灰色区域接续相同材质、光照与笔触，'
+          '把每个被原边缘截断的保留物件补画到轮廓完整，留出外侧余量。不要缩小或重排物体，不用单色、镜像、重复或拉伸边缘充数。'
+          '请输出整幅连续的不透明场景，不能留灰色边框，不得加回已经去掉的前景或UI。用户要求：'+object_brief(spec['prompt']))
  elif fresh and spec.get('task')=='extract':
   from reference_fidelity import COLOR_PRESERVATION
   prompt=COLOR_PRESERVATION+'用户明确要求从第二张参考图片中提取指定物体或部件为独立透明素材。第一张是输出空白画布。严格保持参考中的主体身份、造型、朝向、表情、配色、材质和画风，补全被遮挡的目标部分，去掉其余物体及背景，不创作新角色。完整保留边缘、字形、描边和自带阴影。输出透明PNG，居中放置但不拉伸，尺寸 '+str(requested_size[0])+'×'+str(requested_size[1])+'。用户提取要求：'+spec['prompt']
@@ -258,7 +280,7 @@ def _process(source,title,progress,cancelled,original_source,home,resume_scene,r
   prompt+=('\n第二张附件是用户原画彩笔示意。' if spec.get('task')=='remove' else '\n第三张附件是用户原画彩笔示意。')+RULES+'\n颜色对应：'+json.dumps(summary(spec['annotations']),ensure_ascii=False)
  progress(.1,'正在生成独立图片候选…' if fresh else '正在生成图片替换候选…')
  from image_provider import CLIENT as IMAGE_CLIENT
- record=IMAGE_CLIENT.generate(prompt,images,target,transparent=transparent,cancelled=cancelled,on_status=lambda message:progress(.2,message),allow_identity_change=not preserve_identity and spec.get('task') not in ('extract','remove'))
+ record=IMAGE_CLIENT.generate(prompt,images,target,transparent=transparent,cancelled=cancelled,on_status=lambda message:progress(.2,message),allow_identity_change=not preserve_identity and spec.get('task') not in ('extract','remove','extend-background'))
  if cancelled():raise InterruptedError('已取消')
  if not isinstance(record,dict) or record.get('actualImageGeneration') is not True:raise ValueError('替换未完成实际图像生成，原工程已保留')
  with Image.open(target) as generated:
@@ -266,6 +288,19 @@ def _process(source,title,progress,cancelled,original_source,home,resume_scene,r
   if transparent_removal and (generated.mode!='RGBA' or generated.getchannel('A').getextrema()[0]!=0 or not generated.getchannel('A').getbbox()):raise ValueError('删除候选必须有真实透明通道且保留有效对象，原图未修改')
   candidate=generated.convert('RGBA')
  generated_size=candidate.size
+ def unregistered_background(reason):
+  # Return a view-only receipt before the temporary generation workspace closes.
+  # Both the transaction and persisted-candidate path exclude it from Apply.
+  with Image.open(target) as raw:preview=png(raw.convert('RGBA'))
+  scene=copy.deepcopy(resume_scene)
+  layer=next(n for n in scene['nodes'] if n['id']==spec['node']['id'])
+  layer.update(src=preview,assetReviewStatus='NEEDS_REVIEW',reviewIssue=str(reason),
+              imageReplacement={'task':'extend-background','reviewOnlyReason':str(reason)},
+              generationRecord={k:record[k] for k in ('actualImageGeneration','provider','genId','model') if k in record})
+  for key in ('delivery','_sessionId'):scene.pop(key,None)
+  if cancelled():raise InterruptedError('已取消')
+  progress(1,'已保留生成的原图供查看；配准未通过，无法应用')
+  return scene
  canvas_fit=None
  if fresh and region is None and selection is None and not preserve_identity and (candidate.size!=model_image.size or context_size!=model_image.size):
   # Fresh assets have no source registration to preserve. Fit the entire
@@ -283,12 +318,15 @@ def _process(source,title,progress,cancelled,original_source,home,resume_scene,r
   # 0.1% relative ratio error) is permitted for integer-size rounding. Even
   # there, use one shared scale and trim only the fractional outer margin.
   # A normal resize with independent X/Y scales would stretch the subject.
-  scale=min(candidate.width/model_image.width,candidate.height/model_image.height)
-  crop_width,crop_height=model_image.width*scale,model_image.height*scale
-  dx,dy=candidate.width-crop_width,candidate.height-crop_height
-  ratio_error=abs(candidate.width*model_image.height-candidate.height*model_image.width)/max(candidate.width*model_image.height,candidate.height*model_image.width)
+  # Compare integer cross-products first. A shared scale rounded up by a
+  # fraction of a pixel would otherwise give Pillow a negative crop offset.
+  cross=candidate.width*model_image.height-candidate.height*model_image.width
+  dx=max(0,cross)/model_image.height
+  dy=max(0,-cross)/model_image.width
+  ratio_error=abs(cross)/max(candidate.width*model_image.height,candidate.height*model_image.width)
+  if extending_background and (ratio_error>.001 or max(dx,dy)>1.000001):return unregistered_background(f'生成图片比例不符：实际 {candidate.width}×{candidate.height}，目标 {model_image.width}×{model_image.height}；未采用为画外续补')
   if ratio_error>.001 or max(dx,dy)>1.000001:raise ValueError(f'生成图片比例不符合请求：实际 {candidate.width}×{candidate.height}，要求 {requested_size[0]}×{requested_size[1]}（输入画布 {model_image.width}×{model_image.height}，原图内容 {context_size[0]}×{context_size[1]}）。原图已保留；请重试并要求保留完整画布及补边。')
-  candidate=candidate.resize(model_image.size,Image.Resampling.LANCZOS,box=(dx/2,dy/2,dx/2+crop_width,dy/2+crop_height))
+  candidate=candidate.resize(model_image.size,Image.Resampling.LANCZOS,box=(dx/2,dy/2,candidate.width-dx/2,candidate.height-dy/2))
  patch_alignment=None
  if preserve_identity and region is not None and candidate.width*candidate.height<=6000000:
   from asset_geometry import align_to_source
@@ -333,6 +371,15 @@ def _process(source,title,progress,cancelled,original_source,home,resume_scene,r
   # Only the original photographic frame is editable. Copy all four
   # generated channels there; preserve exterior RGBA bytes from the source.
   preserved=before.copy();preserved.paste(candidate.crop(background_frame),background_frame[:2]);candidate=preserved
+ if extending_background:
+  from background_extent import inspect_margins,align_continuation,preserve_window
+  extent={'width':candidate.width,'height':candidate.height,'sourceWindow':{'x':expand_left,'y':expand_top,'width':before.width,'height':before.height}}
+  try:
+   if candidate.getchannel('A').getextrema()!=(255,255):raise ValueError('背景续补不完整，新增区域含透明像素')
+   inspect_margins(candidate,extent)
+   candidate=align_continuation(before,candidate,extent)
+  except ValueError as error:return unregistered_background(error)
+  candidate=preserve_window(before,candidate,extent)
  boundary_risk=False
  if expanding:
   bbox=candidate.getchannel('A').getbbox()
@@ -351,7 +398,10 @@ def _process(source,title,progress,cancelled,original_source,home,resume_scene,r
  if full_context_index is not None:node['generationRecord']['replacementGeometry']['fullAssetContextSize']=list(before.size)
  node['imageReplacement']={'version':1,'region':copy.deepcopy(region),'selection':copy.deepcopy(selection),'inputAssetSHA256':hashlib.sha256(base64.b64decode(spec['node']['src'].split(',',1)[1])).hexdigest(),'importedSource':spec['importedSource']}
  if boundary_risk:node['imageReplacement']['boundaryRisk']=True
- if expanding:
+ if extending_background:
+  node.update(backgroundExtent=extent,boundaryReviewRequired=True,positionReviewRequired=False,assetReviewStatus='NEEDS_REVIEW',reviewIssue='原窗口已按原比例保留，请预览核对每个画外物件的完整轮廓和接缝。')
+  node['imageReplacement']['task']='extend-background'
+ if expanding or extending_background:
   n=spec['node'];sx=n['width']/before.width;sy=n['height']/before.height
   node.update(x=n['x']-expand_left*sx,y=n['y']-expand_top*sy,width=candidate.width*sx,height=candidate.height*sy)
   node['imageReplacement']['expansion']={'left':expand_left,'top':expand_top,'inputWidth':before.width,'inputHeight':before.height,'outputWidth':candidate.width,'outputHeight':candidate.height}

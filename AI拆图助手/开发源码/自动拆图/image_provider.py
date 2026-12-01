@@ -19,7 +19,7 @@ _upload_lock=threading.RLock()
 def settings():
  if not CONFIG.exists():return {'provider':'codex','model':'gpt-image-2'}
  value=json.loads(CONFIG.read_text('utf-8'))
- if value.get('provider') not in ('codex','aimake') or not valid_model(value.get('model')):raise ValueError('图片模型设置无效，请重新配置')
+ if value.get('provider') not in ('codex','aimake','tygpt') or not valid_model(value.get('model')):raise ValueError('图片模型设置无效，请重新配置')
  return value
 
 def key(config=None):
@@ -84,6 +84,9 @@ def catalog(secret=None):
 
 def status():
  value=settings();configured=bool(value.get('keyEncrypted'))
+ if value['provider']=='tygpt':
+  from assistant_models import CONFIG as assistant_config
+  return {'provider':'tygpt','model':value['model'],'configured':assistant_config.is_file(),'models':[]}
  models=catalog() if configured else []
  return {'provider':value['provider'],'model':value['model'],'configured':configured,'models':models,'catalogIncomplete':bool(getattr(models,'unavailable',[]))}
 
@@ -98,9 +101,13 @@ def refresh(body=None):
  return {'models':models,'catalogIncomplete':bool(getattr(models,'unavailable',[]))}
 
 def save(body,commit=None):
- if not isinstance(body,dict) or set(body)-{'provider','model','key'} or body.get('provider') not in ('codex','aimake') or not valid_model(body.get('model')):raise ValueError('请选择有效的图片来源和模型')
+ if not isinstance(body,dict) or set(body)-{'provider','model','key'} or body.get('provider') not in ('codex','aimake','tygpt') or not valid_model(body.get('model')):raise ValueError('请选择有效的图片来源和模型')
  version=CONFIG.read_bytes() if CONFIG.exists() else None
  value=settings();value.update(provider=body['provider'],model=body['model'])
+ if value['provider']=='tygpt':
+  from assistant_models import gateway_key
+  if value['model']!='gpt-image-2.5-sunburst' or 'key' in body:raise ValueError('TYGPT 生图复用本机 TYGPT 连接，模型为 Sunburst')
+  gateway_key()
  secret=body.get('key')
  if secret is not None:
   from assistant_models import protect
@@ -453,7 +460,18 @@ def generate(prompt,images,target,transparent=False,cancelled=lambda:False,timeo
 class ImageClient:
  def generate(self,*args,**kwargs):
   opaque_subject=kwargs.get('opaque_subject',False)
-  if settings()['provider']=='aimake':record=generate(*args,**kwargs)
+  config=settings()
+  if config['provider']=='tygpt':
+   from assistant_models import gateway_key
+   from company_agent import generate as company_generate
+   from runtime import TEMP
+   kwargs.pop('opaque_subject',None)
+   target=Path(args[2] if len(args)>2 else kwargs['target']).resolve()
+   relative=target.relative_to(TEMP.resolve())
+   if len(relative.parts)<2:raise ValueError('图片不在本次任务目录内')
+   record=company_generate({'api_key':gateway_key(),'image_model':config['model']},
+                           *args,**kwargs,root=TEMP.resolve()/relative.parts[0])
+  elif config['provider']=='aimake':record=generate(*args,**kwargs)
   else:
    kwargs.pop('opaque_subject',None)
    from codex_client import CLIENT as codex

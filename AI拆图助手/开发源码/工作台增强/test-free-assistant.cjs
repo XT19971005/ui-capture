@@ -2,6 +2,36 @@ const test=require('node:test'),assert=require('node:assert/strict'),fs=require(
 const file=path.join(__dirname,'free-assistant.js');
 function api(){const scope={window:{},structuredClone};vm.runInNewContext(fs.readFileSync(path.join(__dirname,'annotation-order.js'),'utf8'),scope);vm.runInNewContext(fs.readFileSync(file,'utf8'),scope);return scope.window.ShijieFreeAssistant;}
 const image='data:image/png;base64,AAAA',doc=()=>({_projectId:'p',width:100,height:100,source:image,nodes:[{id:'a',name:'角色',type:'image',src:image,x:0,y:0,width:100,height:100,locked:true}],_splitBaseline:{private:true}});
+test('marked extraction binds individual placements and preserves category receipts across a partial plan',()=>{
+ const scope={window:{},structuredClone};
+ for(const name of ['original-annotations.js','free-assistant.js'])vm.runInNewContext(fs.readFileSync(path.join(__dirname,name),'utf8'),scope);
+ const a=scope.window.ShijieFreeAssistant,d=doc(),square=x=>[[x,10],[x+10,10],[x+10,20],[x,20],[x,10]],box=x=>({x,y:10,width:10,height:10});
+ const marks={version:1,width:100,height:100,sourceHash:'bound',items:[
+  {color:'#ffdf24',label:'徽章',layerType:'image',reuseKey:'badge',reuseEvidence:'人工确认同款',strokes:[square(5),square(35)]},
+  {color:'#ff5c87',label:'卡片',layerType:'image',strokes:[square(55)]},
+  {color:'#39d8ff',label:'待分析',layerType:'image',strokes:[square(75)]}
+ ]};d._sourceAnnotations=marks;
+ const layers=[{name:'02 卡片',instruction:'卡片',layerType:'image',box:box(55)},{name:'01 徽章 A',instruction:'徽章',layerType:'image',box:box(5)},{name:'01 徽章 B',instruction:'徽章',layerType:'image',box:box(35),reuseOf:1}];
+ const category=d._annotationLayerPlan={targetId:null,analysisStage:'image',annotations:structuredClone(marks),layers,ready:true};
+ const rows=a.markedEntries(d,marks,null),badges=rows.filter(e=>e.u.number===1);
+ assert.equal(rows.find(e=>e.u.number===3).l,undefined);
+ assert.equal(a.projectedLayers(badges)[1].reuseOf,0);
+ const single=a.projectedLayers([badges[1]]);assert.equal(single.length,1);assert.equal(single[0].reuseOf,null);assert.equal(single[0].box.x,35);
+ const subset=a.selectedMarks(marks,[badges[1].u]);assert.deepEqual(Array.from(subset.items[0].strokes,s=>s[0][0]),[35]);
+ const record={version:1,id:'direct',projectId:'p',bindingSource:image,bindingWidth:100,bindingHeight:100,bindingAnnotations:structuredClone(marks),plan:{markedScope:subset,layers:single},scope:{image,node:null,width:100,height:100,annotations:subset},completed:[{type:'image',id:'receipt',src:image,name:single[0].name,_generationPlanIndex:0}]};
+ a.storeGenerationStage(d,record);assert.equal(d._annotationLayerPlan,category);assert.equal(d._generationStages,undefined);
+ marks.items[2].label='另一项修改';assert.ok(a.stageCurrent(d,record));assert.equal(a.markedEntries(d,marks,null).filter(e=>e.delivery).length,1);
+ assert.equal(a.markedEntries(d,marks,null).find(e=>e.l?.name==='01 徽章 B').delivery.node.id,'receipt');
+ marks.items[0].planNote='新要求';assert.equal(a.stageCurrent(d,record),false);
+});
+test('marked analysis receipts preserve the category plan and cache the target only',async()=>{
+ const a=api(),d=doc(),marks={version:1,sourceHash:'bound',width:100,height:100,items:[{color:'#ffdf24',label:'徽章',layerType:'image',strokes:[[[1,1],[15,15]]]}]},layers=[{name:'01 徽章',instruction:'按圈选提取',layerType:'image',box:{x:1,y:1,width:14,height:14}}];
+ d._sourceAnnotations=marks;const category=d._annotationLayerPlan={annotations:marks,layers:[{name:'已有分类'}]};
+ const tracker=a.createAnalysisTaskTracker({get:()=>d,save:async()=>{},request:async()=>({action:'discuss',layers,nextStep:'confirm'})});
+ await tracker.request({annotations:marks,selectedIds:[],analysisStage:'image'},()=>{},{annotations:marks});
+ assert.equal(d._annotationLayerPlan,category);assert.equal(d._assistantPreparedAnalysis,undefined);
+ assert.equal(a.markedEntries(d,marks,null)[0].l.name,'01 徽章');
+});
 test('analysis names imported Photoshop layer placeholders but never manual names',()=>{const a=api();for(const title of ['图层 22 拷贝','图层 1','图层 22 拷贝 2'])assert.equal(a.semanticTitle(title,'持剑国王扑克牌徽章','import'),'持剑国王扑克牌徽章');assert.equal(a.semanticTitle('图层 22 拷贝','持剑国王扑克牌徽章','manual'),null)});
 
 test('confirmation binds the analyzed attachment snapshot and refuses later replacement',async()=>{const a=api(),d=doc(),attachment={src:'reference-A',name:'人物'},tracker=a.createAnalysisTaskTracker({get:()=>d,request:async()=>({action:'discuss',nextStep:'confirm',reference:'selection',targetIds:['a'],instruction:'替换为参考人物',layers:[]}),save:async()=>{}});await tracker.request({selectedIds:['a'],provider:'tygpt',model:'m',attachment});attachment.src='reference-B';const saved=JSON.parse(JSON.stringify(d._assistantPreparedAnalysis));assert.equal(saved.attachment.src,'reference-A');assert.equal(a.confirmationAttachment(saved,null).src,'reference-A');assert.throws(()=>a.confirmationAttachment(saved,attachment),/参考图片.*改变/);const bound=a.confirmationAttachment(saved,{src:'reference-A',name:'人物'});bound.src='mutated';assert.equal(saved.attachment.src,'reference-A');});

@@ -14,7 +14,12 @@ test('adding a stroke and label changes metadata only, never source or nodes',()
 test('different colors keep distinct objects and undo removes only the last stroke',()=>{const a=api(),state=a.empty({width:80,height:100},'a'.repeat(64));const one=a.addStroke(state,'#ffdf24','勋章',[[1,1],[2,2]]),two=a.addStroke(one,'#ff5c87','鱼',[[3,3],[4,4]]);assert.equal(two.items.length,2);assert.equal(a.undoStroke(two).items.length,1);assert.equal(a.undoStroke(two).items[0].label,'勋章')});
 test('repeated points are bounded and invalid colors cannot become drawing commands',()=>{const a=api(),state=a.empty({width:80,height:100},'a'.repeat(64));assert.throws(()=>a.addStroke(state,'url(x)','x',[[1,1],[2,2]]));const stroke=Array.from({length:5000},(_,i)=>[i%80,i%100]);assert.ok(a.addStroke(state,'#ffdf24','x',stroke).items[0].strokes[0].length<=512)});
 
-test('main-canvas shape tools produce closed source-coordinate contours',()=>{const a=api();assert.equal(typeof a.shapeStroke,'function');const rect=a.shapeStroke('rect',[[60,70],[10,20]]);assert.equal(JSON.stringify(rect),JSON.stringify([[10,20],[60,20],[60,70],[10,70],[10,20]]));const ellipse=a.shapeStroke('ellipse',[[10,20],[60,70]]);assert.equal(ellipse.length,65);assert.equal(JSON.stringify(ellipse[0]),JSON.stringify(ellipse.at(-1)));const lasso=a.shapeStroke('lasso',[[1,2],[8,4],[6,9]]);assert.equal(JSON.stringify(lasso[0]),JSON.stringify(lasso.at(-1)))});
+test('rectangle closes in source coordinates and freehand retains actual points',()=>{
+ const a=api(),points=[[60,70],[10,20]];
+ assert.equal(JSON.stringify(a.shapeStroke('rect',points)),JSON.stringify([[10,20],[60,20],[60,70],[10,70],[10,20]]));
+ assert.equal(a.shapeStroke('pen',points),points);
+});
+
 test('extended and custom colors retain independent names without changing source data',()=>{const a=api();assert.ok(a.palette.length>=24);const s=a.addStroke(a.empty({width:80,height:100},'a'.repeat(64)),'#123abc','自选部件',[[1,2],[4,5]]);assert.equal(s.items[0].color,'#123abc');assert.throws(()=>a.addStroke(s,'url(x)','x',[[1,2],[4,5]]));assert.equal(JSON.stringify(a.transformStroke([[10,20],[40,60]],{x:10,y:20,width:30,height:40},{x:20,y:30,width:60,height:80},100,120)),JSON.stringify([[20,30],[80,110]]))});
 
 test('recoloring an early stroke inserts it into the chronological target position',()=>{const a=api();let s=a.empty({width:100,height:100},'a'.repeat(64));s=a.addStroke(s,'#ffdf24','A',[[1,1],[2,2]]);s=a.addStroke(s,'#39d8ff','B',[[3,3],[4,4]]);s=a.addStroke(s,'#ffdf24','C',[[5,5],[6,6]]);const r=a.recolorStroke(s,{color:'#ffdf24',index:0},'#39d8ff');assert.equal(r.selected.index,0);assert.equal(JSON.stringify(r.state.items.find(i=>i.color==='#39d8ff').strokes[0]),JSON.stringify([[1,1],[2,2]]));const undone=a.undoStroke(a.undoStroke(r.state));assert.equal(JSON.stringify(undone.items[0].strokes[0]),JSON.stringify([[1,1],[2,2]]));delete s.order;const legacy=a.normalized(s);assert.equal(legacy.order.length,3);assert.equal(s.order,undefined)});
@@ -69,7 +74,7 @@ test('top annotation action unlocks immediately after stopping an analysis',asyn
 test('hover targets nearest actual line within screen pixels, never polygon interiors',()=>{const a=api(),s={width:300,height:200,items:[{color:'#ffdf24',strokes:[[[0,0],[100,0],[100,100],[0,100],[0,0]],[[150,0],[200,0]]]}, {color:'#ff5c87',strokes:[[[0,10],[100,10]]]}]};assert.equal(a.hoverStroke(s,[50,50],1,1),null);assert.deepEqual(JSON.parse(JSON.stringify(a.hoverStroke(s,[50,2],1,1))),{color:'#ffdf24',index:0});assert.deepEqual(JSON.parse(JSON.stringify(a.hoverStroke(s,[175,1],1,1))),{color:'#ffdf24',index:1});assert.deepEqual(JSON.parse(JSON.stringify(a.hoverStroke(s,[50,9],1,1))),{color:'#ff5c87',index:0});assert.equal(a.hoverStroke(s,[50,-4],2,2),null);assert.ok(a.hoverStroke(s,[50,-10],.5,.5));assert.equal(a.hoverStroke(s,[50,-20],1,.5),null)});
 test('hover preview isolates one same-color instance and preserves numbering and metadata',()=>{const a=api(),s={items:[{color:'#aa1122',label:'同款',strokes:[[[1,1],[2,2]],[[4,4],[5,5]]]},{color:'#bb2233',label:'其它',strokes:[[[9,9],[10,10]]]}]},before=JSON.stringify(s),v=a.hoverState(s,{color:'#aa1122',index:1});assert.equal(v.items[0].strokes.length,1);assert.equal(v.items[0].strokes[0],s.items[0].strokes[1]);assert.equal(v.items[1].strokes.length,0);assert.equal(a.colorNumber('#aa1122',v),a.colorNumber('#aa1122',s));assert.equal(JSON.stringify(s),before);assert.equal(a.hoverState(s,null),s)});
 
- test('annotation view state restores only its matching project and stays independent',()=>{const a=api(),state={version:1,projectId:'p',open:true,color:'#ff5c87',mode:'lasso',sections:[true,false]};assert.equal(a.annotationUiState(state,'other'),null);const restored=a.annotationUiState(state,'p');assert.equal(restored.mode,'lasso');restored.sections[0]=false;assert.equal(state.sections[0],true)});
+ test('annotation view state restores only its matching project and stays independent',()=>{const a=api(),state={version:1,projectId:'p',open:true,color:'#ff5c87',mode:'lasso',sections:[true,false]};assert.equal(a.annotationUiState(state,'other'),null);const restored=a.annotationUiState(state,'p');assert.equal(restored.mode,'pen');assert.equal(a.annotationUiState({...state,mode:'ellipse'},'p').mode,'pen');assert.equal(a.annotationUiState({...state,mode:'rect'},'p').mode,'rect');restored.sections[0]=false;assert.equal(state.sections[0],true)});
  test('all preset annotation numbers have readable black or white text',()=>{const a=api(),luminance=h=>{const c=[1,3,5].map(i=>parseInt(h.slice(i,i+2),16)/255).map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4);return c[0]*.2126+c[1]*.7152+c[2]*.0722};for(const [color] of a.palette){const x=luminance(color),y=luminance(a.colorInk(color));assert.ok((Math.max(x,y)+.05)/(Math.min(x,y)+.05)>=4.5,color)}});
 
  test('auto marking identifies its running state in the primary and inspector buttons',async()=>{const h=await annotationUI(),pending=h.q('[data-auto-annotate]').onclick();assert.equal(h.q('[data-auto-annotate]').textContent,'标记中…');assert.equal(h.element('original-annotations-toggle').textContent,'标记中…');h.q('[data-auto-stop]').onclick();h.resolve(h.result());await pending;assert.equal(h.element('original-annotations-toggle').textContent,'原画标注');assert.equal(h.q('[data-auto-annotate]').textContent,'AI自动标注')});
@@ -87,4 +92,22 @@ test('split explanations retain all 128 objects through project codec and track 
  const a=api(),s=a.empty({width:80,height:100},'a'.repeat(64));s.items=Array.from({length:128},(_,i)=>({color:'#'+(i+256).toString(16).padStart(6,'0'),label:'对象'+i,layerType:'image',purpose:'keep',strokes:[[[1,1],[2,2]]],planNote:'拆分原因：可独立编辑\n保留整体：主体纹样\n另拆对象：文字\n待确认：遮挡'+i,reuseEvidence:'同款证据'+i}));
  const scope={window:{},TextEncoder,TextDecoder};vm.runInNewContext(fs.readFileSync(path.join(__dirname,'project-codec.js'),'utf8'),scope);const c=scope.window.ShijieProjectCodec,d=c.parse(c.stringify({width:80,height:100,nodes:[{id:'n',type:'image',src:'other',_sourceAnnotations:s}],_sourceAnnotations:s}));
  const report=a.explanationReport(d._sourceAnnotations);assert.equal(report.length,128);assert.equal(report[127].planNote,s.items[127].planNote);assert.equal(report[127].reuseEvidence,'同款证据127');assert.equal(a.explanationReport({...s,items:s.items.slice(1)}).length,127);assert.match(a.explanationReport({items:[{color:'#ffdf24',strokes:[[[1,1],[2,2]]]}]})[0].planNote,/未记录/);
+});
+
+test('manual drawing appends 2 px strokes to saved contours and keeps their coordinates and widths',async()=>{
+ const h=await annotationUI(),a=h.window.ShijieOriginalAnnotations,doc=h.current;
+ const marks=a.empty(doc,h.result().sourceHash),ellipse=Array.from({length:64},(_,i)=>[50+20*Math.cos(i*Math.PI/32),40+12*Math.sin(i*Math.PI/32)]);
+ ellipse.push(ellipse[0].slice());
+ const lasso=[[5,8],[8,15],[14,8],[5,8]];
+ marks.items=[{color:'#ffdf24',label:'旧对象',purpose:'keep',strokes:[ellipse,lasso],strokeWidths:[7,4]}];
+ marks.order=['#ffdf24','#ffdf24'];doc._sourceAnnotations=structuredClone(marks);h.scope.updateButtons();
+ assert.deepEqual(Array.from(h.q('.original-mark-tools').children,b=>b.dataset.tool),['select','pen','rect']);
+ const canvas=h.element('original-annotation-overlay');canvas.setPointerCapture=()=>{};
+ const pointer=(x,y)=>({button:0,clientX:x,clientY:y,pointerId:1,preventDefault(){},stopPropagation(){}});
+ canvas.onpointerdown(pointer(30,20));canvas.onpointermove(pointer(40,30));canvas.onpointerup(pointer(40,30));await Promise.resolve();
+ const codecScope={window:{},TextEncoder,TextDecoder};vm.runInNewContext(fs.readFileSync(path.join(__dirname,'project-codec.js'),'utf8'),codecScope);
+ const codec=codecScope.window.ShijieProjectCodec,item=codec.parse(codec.stringify(doc))._sourceAnnotations.items[0];
+ assert.deepEqual(JSON.parse(JSON.stringify(item.strokes.slice(0,2))),[ellipse,lasso]);assert.deepEqual(Array.from(item.strokeWidths),[7,4,2]);
+ const moved=a.transformStroke(item.strokes[1],a.strokeBounds(lasso),{x:10,y:13,width:9,height:7},100,80);
+ assert.deepEqual(JSON.parse(JSON.stringify(moved)),lasso.map(([x,y])=>[x+5,y+5]));
 });

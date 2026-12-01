@@ -54,13 +54,13 @@ window.StudioBase=(()=>{
  function expectedVersion(key){const old=retired.get(key);return old?{version:old.version,allowMissing:old.version===old.removedVersion}:persisted.get(key)?.persistedVersion||persisted.get(key)?.revision||null}
  function retire(removed){if(!removed)return;const known=persisted.get(removed.id),old=retired.get(removed.id),version=known?.persistedVersion||known?.revision||old?.version||null;retired.set(removed.id,{version,removedVersion:removed.version});persisted.delete(removed.id)}
  const projectOrigins=new Map(),unknownOrigins=new Set();
- async function saveCurrentSnapshot(entry,directory,version){
+ async function saveCurrentSnapshot(entry,directory,version,previous){
   // A stale snapshot must never adopt another writer's version and overwrite it.
-  return ShijieSmartSplit.saveProject({...entry,_expectedDirectory:directory,_expectedVersion:version});
+  const baseDoc=previous?.persistedVersion===version&&previous?.reuseProjectImages===true?previous.doc:null;
+  return ShijieSmartSplit.saveProject({...entry,_expectedDirectory:directory,_expectedVersion:version},baseDoc);
  }
 
- async function prepareSaveCover(entry,kind,options,previous){
-  if(options.checkpoint===true&&options.manual!==true){if(previous?.thumbnail){entry.thumbnail=previous.thumbnail;entry.thumbnailRevision=previous.thumbnailRevision;}return;}
+ async function prepareSaveCover(entry,kind,previous){
   if(!window.ProjectThumbnail?.render)return;
   const controller=new AbortController();let timer;
   try{entry.thumbnail=await Promise.race([ProjectThumbnail.render({kind,doc:entry.doc},controller.signal),new Promise((_,reject)=>{timer=setTimeout(()=>{controller.abort();reject(Error('封面生成超时，工程正文继续保存'))},2000)})]);entry.thumbnailRevision=entry.revision;}
@@ -155,14 +155,14 @@ window.StudioBase=(()=>{
   hasSaved(key){return persisted.has(key)||memory.get(key)?.source==='delivery'||memory.get(key)?.source==='local-disk'},
   isDirty(doc){const saved=persisted.get(doc?._projectId);return !!doc&&(!saved||!sameDoc(doc,saved.doc))},
   put(doc,kind,options={}){
-   // Only explicit saves and named checkpoint events may allocate covers and write files.
-   if(options.manual!==true&&options.checkpoint!==true)return Promise.resolve(undefined);
+   // Only a user-initiated save may write the project snapshot.
+   if(options.manual!==true)return Promise.resolve(undefined);
    const writeAuthorization=options.manual===true&&window.SHIJIE?.sharedCodex&&window.ShijieBrowserProjects?.authorizeWrite?window.ShijieBrowserProjects.authorizeWrite():Promise.resolve();writeAuthorization.catch(()=>{});
    if(!doc._projectId)doc._projectId=id();const requestedDirectory=activeDirectory,snapshot=clone(doc),key=doc._projectId,entry={id:key,kind:projectKind(kind,snapshot),title:snapshot.title||'未命名工程',updated:Date.now(),sequence:++sequence,revision:id(),doc:snapshot,saveMode:'saved',savedAt:Date.now()};
    const task=writeQueue.catch(()=>{}).then(async()=>{
     await writeAuthorization;
-    const alreadySaved=persisted.get(key);if(options.checkpoint===true&&options.manual!==true&&alreadySaved?.doc&&sameDoc(snapshot,alreadySaved.doc))return clone(alreadySaved);
-    await prepareSaveCover(entry,entry.kind,options,alreadySaved);
+    const alreadySaved=persisted.get(key);
+    await prepareSaveCover(entry,entry.kind,alreadySaved);
     await restoreSaved();let saved;if(localWeb){try{await localProjects();if(requestedDirectory&&requestedDirectory!==activeDirectory)throw Error('工程目录已切换，请确认保存目录后重试');const confirmed=options.confirmedOrigin;if(!confirmed&&unknownOrigins.has(key))throw Error('缺少原保存版本，请另存副本或重新打开工程');if(confirmed&&(confirmed.projectId!==key||confirmed.directory!==activeDirectory||typeof confirmed.version!=='string'||!confirmed.version))throw Error('确认的工程或目录版本无效，请重新打开工程核对');const previous=persisted.get(key),origin=projectOrigins.get(key);if(!confirmed&&origin&&origin.directory!==activeDirectory)throw Error('工程目录已切换');const version=confirmed?confirmed.version:origin?.directory===activeDirectory?origin.version:(previous?.source==='local-disk'?previous.persistedVersion:null),result=await saveCurrentSnapshot(entry,requestedDirectory||activeDirectory,version,previous);if(!result.project?.persistedVersion)throw Error('磁盘未返回保存确认');saved={...entry,...result.project,source:'local-disk'}}catch(e){throw localError(e)}}else saved=await ShijieSession.saveManual(entry,expectedVersion(key));
     if(localWeb&&saved.source==='local-disk'){projectOrigins.set(key,{projectId:key,directory:activeDirectory,version:saved.persistedVersion});unknownOrigins.delete(key)}retired.delete(key);persisted.set(key,saved);hidden.delete(key);memory.set(key,saved);return clone(saved);
    });writeQueue=task;return task;

@@ -112,11 +112,13 @@ def register(app,jobs,lock,pool,project_store=None):
  @app.post('/assistant/jobs')
  def assistant_job():
   split=request.path=='/assistant/split'
+  from background_extent import ExtentError
   try:
    from assistant_split import validate as validate_split
    raw=decode_job(request.get_json(silent=True))
    if split:validate_split(raw);body=raw
    else:body=validate_request(raw)
+  except ExtentError as error:return jsonify(error=str(error)),400
   except (ValueError,TypeError,RecursionError,KeyError):return jsonify(error='对话、图片或工程上下文无效，请检查后重试'),400
   project=body.get('projectId') if split else None
   scope=None

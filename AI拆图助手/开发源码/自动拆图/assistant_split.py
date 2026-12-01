@@ -1,7 +1,8 @@
 """User-directed transparent layers, generated once in explicit back-to-front order."""
-import copy,math,uuid,time
+import copy,hashlib,math,uuid,time
 from datetime import datetime,timezone
 from engine import load_source
+import background_extent
 
 class SceneDeliveryError(Exception):
  """A failed save/delivery stops the task rather than skipping an object."""
@@ -60,7 +61,8 @@ def validate(body):
  mx,my=mark_margins(body['width'],body['height']) if isinstance(body.get('annotations'),dict) and body['annotations'].get('allowExpand') is True else (0,0)
  seen_layers=set()
  for index,layer in enumerate(body['layers']):
-  if not isinstance(layer,dict) or set(layer)-{'name','instruction','box','assetKind','layerType','native','layerStyle','gradient','group','reviewNote','reuseOf','rotation'} or not {'name','instruction','box'}<=set(layer):raise ValueError('拆层清单无效')
+  if not isinstance(layer,dict) or set(layer)-{'name','instruction','box','assetKind','layerType','native','layerStyle','gradient','group','reviewNote','reuseOf','rotation','completeOutsideSource'} or not {'name','instruction','box'}<=set(layer):raise ValueError('拆层清单无效')
+  if 'completeOutsideSource' in layer and (type(layer['completeOutsideSource']) is not bool or layer['completeOutsideSource'] and not (body.get('backgroundOnly') or layer.get('assetKind')=='background')):raise ValueError('画外背景补全参数无效')
   if layer.get('assetKind','complete-asset') not in ('complete-asset','background'):raise ValueError('素材类型无效')
   for key,limit in (('name',100),('instruction',4000)):
    if not isinstance(layer[key],str) or not layer[key].strip() or len(layer[key])>limit:raise ValueError('拆层名称或要求无效')
@@ -90,13 +92,30 @@ def validate(body):
     # This box locates visible reference pixels, never bounds completed output.
     layer['instruction']+='；完整形体允许延伸至原画外，旧框不是裁切边界；box仅定位可见参考，不得压缩或裁去补全部分。'
     if layer.get('layerType','image')=='image' and layer.get('reuseOf') is None:layer['box']=b={'x':x,'y':y,'width':right-x,'height':bottom-y}
-   if layer.get('assetKind')=='background' and b!={'x':0,'y':0,'width':body['width'],'height':body['height']} and not (previous and previous.get('source') and any(n['_generationPlanIndex']==index for n in body.get('completed',[]))):raise ValueError('场景底稿须覆盖完整参考画布')
+   if layer.get('assetKind')=='background' and b!={'x':0,'y':0,'width':body['width'],'height':body['height']} and not (previous and previous.get('source') and any(n['_generationPlanIndex']==index for n in body.get('completed',[]))):
+    from image_replace import _image
+    with _image(body['image']) as source:
+     if not background_extent.required(layer) or not background_extent.source_box(source,b):raise ValueError('场景底稿须覆盖完整参考画布')
  if body.get('backgroundOnly'):
   b=body['layers'][0]['box']
-  if len(body['layers'])!=1 or b['x']!=0 or b['y']!=0 or any(b[k]%1 or not body[k]<=b[k]<=6000 for k in ('width','height')) or b['width']*b['height']>36000000:raise ValueError('背景扩建目标须容纳原图，宽高为安全范围内的整数；缩小画布请使用调整画布')
+  target_ok=b['x']==0 and b['y']==0 and all(not b[k]%1 and body[k]<=b[k]<=6000 for k in ('width','height'))
+  if not target_ok and not body.get('outpaint') and background_extent.required(body['layers'][0],True):
+   from image_replace import _image
+   with _image(body['image']) as source:target_ok=background_extent.source_box(source,b)
+  if len(body['layers'])!=1 or not target_ok or b['width']*b['height']>36000000:raise ValueError('背景扩建目标须容纳原图，宽高为安全范围内的整数，请核对目标尺寸')
   if body.get('outpaint') and b['width']==body['width'] and b['height']==body['height']:raise ValueError('扩建目标与原画布相同，请指定更大的宽度或高度')
  with load_source(body['image']) as image:
   if image.size!=(body['width'],body['height']):raise ValueError('原图尺寸与拆层画板不符')
+ for index,layer in enumerate(body['layers']):
+  if not body.get('outpaint') and background_extent.required(layer,body.get('backgroundOnly')):
+   from image_replace import _image
+   with _image(body['image']) as source:expected=background_extent.frame(source,layer['box'])
+   for node in body.get('completed',[]):
+    if node['_generationPlanIndex']!=index:continue
+    win=expected['sourceWindow']
+    if node.get('backgroundExtent')!=expected or (node['x'],node['y'],node['width'],node['height'])!=(-win['x'],-win['y'],expected['width'],expected['height']):raise background_extent.ExtentError('旧背景回执没有本次画外补全的来源窗口和像素，请保留旧层并明确重新生成')
+    with _image(node['src']) as delivered:
+     if delivered.size!=(expected['width'],expected['height']):raise background_extent.ExtentError('背景回执的真实像素尺寸与画外范围不符')
  if body.get('outpaint'):
   from image_replace import _image
   with _image(body['image']) as raw:
@@ -159,6 +178,7 @@ def generate(body,home,cancelled,progress,on_scene=None):
  nodes=copy.deepcopy(body.get('completed',[]));by_index={n['_generationPlanIndex']:n for n in nodes};nodes.sort(key=lambda n:n['_generationPlanIndex']);image_requests=0;vector_warnings=[]
  from resource_reuse import image_links,statistics as reuse_statistics
  image_refs,image_sources,image_groups=image_links(body['layers'],body.get('annotations'))
+ source_hash=hashlib.sha256(body['image'].encode()).hexdigest()
  # Prefer any already-completed same resource, even if its first listed slot is missing.
  for root_index,members in image_groups.items():
   available=[i for i in members if i in by_index]
@@ -171,6 +191,8 @@ def generate(body,home,cancelled,progress,on_scene=None):
   layer=body['layers'][index]
   number=re.search(r'标注\s*[：:]?\s*0*(\d+)',layer.get('reviewNote','')) or re.match(r'^\s*0*(\d+)[\s·、._]',layer['name'])
   if number:node['annotationNumber']=int(number.group(1))
+  if node.get('type')=='image':
+   node['_objectLocation']={'box':copy.deepcopy(layer['box']),'sourceHash':source_hash,'width':body['width'],'height':body['height']}
   node['_generationPlanIndex']=index;node['_generationPlanToken']=stamp;by_index[index]=node;nodes[:]=[by_index[i] for i in sorted(by_index)]
  def partial_scene():
   return {'format':'shijie-scene','version':2,'title':body['title'],'width':body['width'],'height':body['height'],'source':body['image'],'originalSource':body['image'],'comparisonSource':body['image'],'background':None,'nodes':copy.deepcopy(nodes),'groups':phase_groups(body['layers'],nodes),'edges':[],'_partial':True,'_generationStage':{'token':stamp,'imageRequests':image_requests,'reuseStats':reuse_statistics(body['layers'],nodes,body.get('annotations'))},'recognition':{'extractionStatus':'INCOMPLETE','reviewStatus':'NOT_REVIEWED','assistantDirected':True,'requestedLayers':copy.deepcopy(body['layers']),'vectorReviewWarnings':copy.deepcopy(vector_warnings),'pendingLayers':copy.deepcopy([layer for i,layer in enumerate(body['layers']) if i not in by_index]),'timing':{'completedAt':datetime.now(timezone.utc).isoformat(),'elapsedMs':round((time.monotonic()-started)*1000)}}}
@@ -192,7 +214,17 @@ def generate(body,home,cancelled,progress,on_scene=None):
    policy=BACKGROUND_PRESERVATION if body.get('backgroundOnly') else '场景底稿以原图配色、亮度和笔触为准，仅保留未另成层的环境；本轮独立清单中的自然对象也必须去掉并补齐其后的环境，不能因其是自然对象而重复留在底稿。禁止提亮、增艳、锐化、增加反光或重排环境。'
    prompt=prefix+layer['instruction']+'。保留原横竖构图、未另成层场景对象的原位置和大小，完整画布宽高比例 '+str(body['width'])+':'+str(body['height'])+'，铺满四角的不透明背景，无透明孔洞、羽化边缘、棋盘格、边框，不裁切或重排。'+policy
    refs=[source]
-   if b['width']>body['width'] or b['height']>body['height']:
+   extent=None
+   if not body.get('outpaint') and background_extent.required(layer,body.get('backgroundOnly')):
+    with Image.open(source) as im:original=im.convert('RGBA')
+    extent=background_extent.frame(original,b)
+    win=extent['sourceWindow'];b={'x':-win['x'],'y':-win['y'],'width':extent['width'],'height':extent['height']}
+    with Image.new('RGB',(b['width'],b['height']),(127,127,127)) as canvas:
+     canvas.paste(original,(win['x'],win['y']),original.getchannel('A'));guide=assets/('画外补全画布_'+str(index)+'.png');canvas.save(guide)
+    refs=[guide,source]
+    object_brief=background_extent.object_brief(layer['instruction'])
+    prompt=f"目标是第一张参考的整幅 {b['width']}×{b['height']} 画布。第二张原图在第一张中的原尺寸窗口位于 ({win['x']},{win['y']})，大小 {win['width']}×{win['height']}。该窗口只登记原图，不能裁切输出或缩小物体。"+prefix+object_brief+'。在窗口内去掉指定对象、补齐遮挡，保留场景中其它物件的原有位置、尺度和方向。对于窗口边缘切断的每一个保留物件，越过原窗口补画缺失外形，直到完整轮廓与外侧余量均可见。灰色区域仅表示待画区域；以新内容续画材质与光影，不用镜像、拉伸、重复边缘、单色填充或把旧图放大充当续画。'+policy
+   elif b['width']>body['width'] or b['height']>body['height']:
     with Image.open(source) as im:original=im.convert('RGBA')
     offset_x=(int(b['width'])-original.width)//2;offset_y=(int(b['height'])-original.height)//2
     canvas=Image.new('RGB',(int(b['width']),int(b['height'])),(127,127,127));canvas.paste(original,(offset_x,offset_y));guide=assets/('扩建画布_'+str(index)+'.png');canvas.save(guide);canvas.close();refs=[guide]
@@ -207,14 +239,20 @@ def generate(body,home,cancelled,progress,on_scene=None):
     mismatch=abs(output.width/output.height-b['width']/b['height'])/(b['width']/b['height'])>.001
     rgba=output.convert('RGBA')
     if rgba.getchannel('A').getextrema()[0]!=255:raise ValueError('完整背景出现透明区域，未应用；没有自动重试')
+    if extent and mismatch:raise ValueError('返回画幅不符，无法对齐画外补全和原图窗口；没有裁切、拉伸或自动重试')
     # Outpaint normalizes newly generated margins only: original center is restored byte-for-byte below.
     if not mismatch and rgba.size!=(b['width'],b['height']):rgba=rgba.resize((int(b['width']),int(b['height'])),Image.Resampling.LANCZOS)
     if body.get('outpaint') and not mismatch:rgba.paste(original,(offset_x,offset_y))
     candidate={'id':ident,'type':'image','name':layer['name'],**b,'src':png(rgba),'assetKind':'background','provenance':'aimake-image-generation' if record.get('provider')=='aimake' else 'codex-image-generation','generationRecord':{k:record[k] for k in ('actualImageGeneration','transparent','provider','model','genId','postprocessing') if k in record},'review':True,'assetReviewStatus':'NOT_REVIEWED'}
+    if extent:
+     background_extent.inspect_margins(rgba,extent)
+     aligned=background_extent.register(original,rgba,extent)
+     if not aligned and output.size==original.size:raise ValueError('返回图仍为原图尺寸，缺少画外内容与原窗口配准证据，未采用；没有自动重试')
+     candidate.update(backgroundExtent=extent,boundaryReviewRequired=True,positionReviewRequired=not aligned,assetReviewStatus='NEEDS_REVIEW',reviewIssue='请对照原图检查每个保留物件在画外的轮廓是否完整。'+('' if aligned else '原图位置尚待人工校对。'))
     if mismatch:
      scale=min(b['width']/rgba.width,b['height']/rgba.height);width=rgba.width*scale;height=rgba.height*scale
      candidate.update(x=b['x']+(b['width']-width)/2,y=b['y']+(b['height']-height)/2,width=width,height=height,positionReviewRequired=True,boundaryReviewRequired=True,assetReviewStatus='NEEDS_REVIEW',reviewIssue='背景返回画幅与目标不同，已完整保留原比例和生成像素，未拉伸或裁切；需校对后再作为完整底稿。'+('上下扩建原中间区域尚未回贴，原始图保留供对照。' if body.get('outpaint') else ''))
-   if not body.get('outpaint'):
+   if not extent and not body.get('outpaint'):
     with Image.open(source) as source_frame:
      frame=source_frame.convert('RGBA').getchannel('A').point(lambda v:255 if v>=128 else 0).getbbox()
     if frame and frame!=(0,0,body['width'],body['height']) and b['width']<=body['width'] and b['height']<=body['height']:
@@ -365,7 +403,7 @@ def generate(body,home,cancelled,progress,on_scene=None):
  if len(nodes)<len(body['layers']):
   result['_partial']=True;result['recognition'].update(extractionStatus='INCOMPLETE',pendingLayers=copy.deepcopy([layer for i,layer in enumerate(body['layers']) if i not in by_index]))
  result['_generationStage']={'stage':body.get('stage','all'),'completed':len(nodes),'total':len(body['layers']),'imageRequests':image_requests,'reuseStats':reuse_statistics(body['layers'],nodes,body.get('annotations')),'token':stamp}
- if body.get('backgroundOnly') and nodes and not nodes[0].get('positionReviewRequired'):
+ if body.get('backgroundOnly') and nodes and not nodes[0].get('positionReviewRequired') and not nodes[0].get('backgroundExtent'):
   result.update(width=nodes[0]['width'],height=nodes[0]['height'],source=nodes[0]['src'],comparisonSource=nodes[0]['src'],originalSource=nodes[0]['src'],originalSize={'width':nodes[0]['width'],'height':nodes[0]['height']})
  if any(n.get('boundaryReviewRequired') or n.get('positionReviewRequired') for n in nodes):
   result['recognition']['reviewStatus']='NEEDS_REVIEW'

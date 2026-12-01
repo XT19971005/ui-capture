@@ -1,13 +1,3 @@
-/* Per-tab refresh recovery; independent of the user's saved project files. */
-window.ShijieReloadRecovery={
- storage(){let opened;return (key,value,write=false)=>new Promise((resolve,reject)=>{opened ||= new Promise((ok,no)=>{const r=indexedDB.open('ai-split-refresh',1);r.onupgradeneeded=()=>r.result.createObjectStore('tabs');r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)});opened.then(db=>{const tx=db.transaction('tabs',write?'readwrite':'readonly'),store=tx.objectStore('tabs'),r=write?(value?store.put(value,key):store.delete(key)):store.get(key);tx.oncomplete=()=>resolve(write?value:r.result);tx.onerror=tx.onabort=()=>reject(tx.error||Error('刷新恢复缓存写入失败'));if(write){const scan=store.openCursor();scan.onsuccess=()=>{const c=scan.result;if(c){if(c.key!==key&&c.value.updated<Date.now()-86400000)c.delete();c.continue()}}}},reject)})},
- create({key,storage=this.storage(),session=sessionStorage,notify=()=>{},snapshotOrigin=()=>null,isDirty=()=>true,delay=500}){
-  let tab=session.getItem(key+':tab');if(!tab){tab=crypto.randomUUID();session.setItem(key+':tab',tab)}
-  const entry=key+':'+tab;let revision=0,saved=0,timer=null,latest=null,restoredOrigin=null,restoredSaved=false,chain=Promise.resolve();
-  function flush(){clearTimeout(timer);timer=null;const version=revision;if(version===saved)return chain;const value=latest?{doc:structuredClone(latest),origin:snapshotOrigin(latest),wasSaved:!isDirty(latest),updated:Date.now()}:null;chain=chain.catch(()=>{}).then(()=>storage(entry,value,true)).then(()=>{saved=version},e=>{notify('刷新恢复缓存失败：'+e.message+'；请先保存工程再刷新');throw e});return chain}
-  return {schedule(doc){latest=doc;revision++;clearTimeout(timer);timer=setTimeout(()=>flush().catch(()=>{}),delay)},flush,pending:()=>revision!==saved,origin:()=>restoredOrigin,wasSaved:()=>restoredSaved,async read(){const value=await storage(entry);restoredOrigin=value?.origin||null;restoredSaved=!!restoredOrigin&&value?.wasSaved===true;return value?.doc||null}};
- }
-};
 /* One interaction model for webpage layers and reconstructed image scenes. */
 window.ShijieStudio={
  nativeTextTarget(target,selection){return !!(target?.closest?.('#free-assistant,input,textarea,select,[contenteditable=true]')||selection&&!selection.isCollapsed&&(selection.anchorNode?.parentElement||selection.anchorNode)?.closest?.('#free-assistant'))},
@@ -16,54 +6,60 @@ window.ShijieStudio={
  panelIds(map){return [...map.keys()].filter(id=>{let key=id,seen=new Set();while(key&&!seen.has(key)){seen.add(key);const item=map.get(key);if(item?.node?.versionArchived)return false;key=item?.parent}return true})},
  controlChanges(map,selected,id,key){const value=n=>key==='locked'?!!n.locked:n.visible!==false&&(n.visible!==undefined||n.hidden!==true),desired=!value(map.get(id).node);const depth=id=>{let n=map.get(id),count=0,seen=new Set();while(n?.parent&&!seen.has(n.parent)){seen.add(n.parent);count++;n=map.get(n.parent)}return count};return selected.filter(keyId=>map.has(keyId)&&value(map.get(keyId).node)!==desired).sort((a,b)=>(key==='locked'&&desired?-1:1)*(depth(a)-depth(b)))},
  start(a){
- const B=StudioBase,ids=new Set(),viewport=a.viewport;let clipboard=null,gesture=null,processing=false,saveTimer,menu=null,snapEnabled=true,initialDoc=null,initialKey=null,initialBaseline=null,regionMode=false,imageEditing=false,pointerFrame=0,pendingPointer=null;
+ const B=StudioBase,ids=new Set(),viewport=a.viewport;let clipboard=null,gesture=null,processing=false,menu=null,snapEnabled=true,initialDoc=null,initialKey=null,initialBaseline=null,regionMode=false,imageEditing=false,pointerFrame=0,pendingPointer=null;
  const workspaceKind=()=>a.kind==='image'&&window.ShijieInteraction?.isOpen?.()?'interaction':a.kind;
  const currentKind=()=>B.projectKind(a.kind,a.get());
  const entryKind=entry=>B.projectKind(entry.kind,entry.doc);
  const kindLabel={image:'拆分工程',interaction:'交互工程',web:'网页工程'};
- const autoDirectories=new Map();let layerAnchor=null,soloState=null,interactionOwner=null;
+ let layerAnchor=null,soloState=null,interactionOwner=null;
  const tabProjectKey='shijie-current-project:'+a.kind;let restoringProject=true,tabProjectRevision=0,tabProjectOwner=null,lastTabProjectValue=null;
- let reloadRecovery=null;try{reloadRecovery=ShijieReloadRecovery.create({key:tabProjectKey,snapshotOrigin:doc=>B.library.snapshotOrigin?.(doc),isDirty:doc=>B.library.isDirty(doc),notify:message=>a.status(message)})}catch(e){a.status('刷新恢复缓存不可用，请先保存工程：'+e.message)}
  function readTabProject(){try{const raw=sessionStorage.getItem(tabProjectKey);if(raw===null)return null;lastTabProjectValue=raw;const value=JSON.parse(raw);return value&&Object.keys(value).sort().join(',')==='id,kind'&&value.kind===a.kind&&(value.id===null||typeof value.id==='string'&&value.id.length>0)?value:{invalid:true}}catch(e){return {invalid:true}}}
- function rememberTabProject(doc=a.get(),force=false){if(!doc&&restoringProject&&tabProjectOwner===null&&!force)return;if(doc&&!doc._projectId)doc._projectId=B.id();if(doc!==tabProjectOwner){tabProjectOwner=doc;++tabProjectRevision;if(!restoringProject||doc)reloadRecovery?.schedule(doc)}const value=JSON.stringify({id:doc?._projectId||null,kind:a.kind});if(value===lastTabProjectValue)return;try{sessionStorage.setItem(tabProjectKey,value);lastTabProjectValue=value}catch(e){a.status('本标签恢复记录保存失败，刷新后可能无法回到当前工程；请确认工程库保存或下载备份。')}}
+ function rememberTabProject(doc=a.get(),force=false){if(!doc&&restoringProject&&tabProjectOwner===null&&!force)return;if(doc&&!doc._projectId)doc._projectId=B.id();if(doc!==tabProjectOwner){tabProjectOwner=doc;++tabProjectRevision}const value=JSON.stringify({id:B.library.hasSaved(doc?._projectId)?doc._projectId:null,kind:a.kind});if(value===lastTabProjectValue)return;try{sessionStorage.setItem(tabProjectKey,value);lastTabProjectValue=value}catch(e){a.status('本标签恢复记录保存失败，刷新后可能无法回到当前工程；请确认工程库保存或下载备份。')}}
  async function restoreTabProject(requested){
   const args=new URLSearchParams(location.search),targetMode=args.get('workspace');
   const changingMode=a.kind==='web'?targetMode==='web':targetMode==='image'||targetMode==='interaction'||args.get('interaction')==='1';
   const refreshing=window.performance?.getEntriesByType?.('navigation')?.[0]?.type==='reload';
-  if(!requested&&!refreshing&&!changingMode){restoringProject=false;reloadRecovery?.schedule(a.get());rememberTabProject(a.get(),true);return}
+  if(!requested&&!refreshing&&!changingMode){restoringProject=false;rememberTabProject(a.get(),true);return}
   const owner=a.get(),revision=tabProjectRevision;let keepPointer=false;
   try{
    if(!requested&&readTabProject()?.id===null)return;
-   if(!requested&&reloadRecovery){
-    const draft=await reloadRecovery.read();
-    if(a.get()!==owner||tabProjectRevision!==revision)return;
-    if(draft&&draft._projectId===readTabProject()?.id){
-     const cachedOrigin=reloadRecovery.origin?.();
-     // Only a verified clean cache in the same directory can yield to the disk version.
-     const useDisk=reloadRecovery.wasSaved?.()===true&&await B.library.resolveDirectory().then(directory=>directory===cachedOrigin.directory,()=>false);
-     if(a.get()!==owner||tabProjectRevision!==revision)return;
-     if(!useDisk){
-      const origin=B.library.restoreOrigin?.(draft,cachedOrigin);
-      if(origin)autoDirectories.set(draft._projectId,origin.directory);
-      await B.library.restoreSavedState?.(draft,origin);
-      if(a.get()!==owner||tabProjectRevision!==revision)return;
-      await a.load(draft);sync(false);
-      a.status(B.library.isDirty?.(draft)===false?'已恢复刷新前的当前工程；当前内容已保存。':'已恢复刷新前的当前工程；未保存修改仍需保存，不会重新生成。');
-      return;
-     }
-    }
-   }
    if(owner&&!requested)return;const remembered=requested?null:readTabProject();if(remembered?.invalid){a.status('本标签工程记录无效，请打开工程或导入工程文件。');return}if(remembered&&remembered.id===null)return;
    const target=requested||remembered?.id;if(!target)return;const project=await B.library.get(target);
    if(a.get()!==owner||tabProjectRevision!==revision)return;
-   if(!project||!project.doc||(entryKind(project)!==a.kind&&!(a.kind==='image'&&entryKind(project)==='interaction'))){if(target)a.status('本标签工程已不在当前类型的工程库，请打开工程或导入工程文件。');return}
+   if(!project||!project.doc||(!requested&&(project.source==='delivery'||project.saveMode==='auto'))||(entryKind(project)!==a.kind&&!(a.kind==='image'&&entryKind(project)==='interaction'))){if(target)a.status('本标签工程已不在当前类型的工程库，请打开工程或导入工程文件。');return}
    const doc=project.doc;doc._projectId=project.id;await a.load(doc);if(a.get()?._projectId!==project.id)return;
    if(requested){args.delete('project');window.history.replaceState(null,'',location.pathname+(args.size?'?'+args:'')+(location.hash||''))}sync(!!requested);a.status(requested?'工程已打开':remembered?(doc._partial?'已恢复本标签未完成工程，可继续拆分。':'已恢复本标签上次保存的工程。'):(doc._partial?'已恢复未完成工程，可继续拆分。':'已恢复最近保存的工程。'));
   }catch(e){if(a.get()===owner&&tabProjectRevision===revision){keepPointer=true;a.status('本标签工程恢复未完成：'+e.message+'。标签记录已保留，可刷新重试或打开工程。')}}finally{restoringProject=false;if(!keepPointer||a.get())rememberTabProject(a.get(),true)}
  }
  function setInitial(doc=a.get(),options={}){rememberTabProject(a.get());if(!doc){initialDoc=null;initialKey=null;initialBaseline=null;return}if(!doc._projectId)doc._projectId=B.id();if(a.kind==='image'){if(options.completedSplit===true||options.generatedResults===true)B.splitBaseline.capture(doc,options);if(initialKey===doc._projectId&&initialBaseline===doc._splitBaseline)return;initialKey=doc._projectId;initialBaseline=doc._splitBaseline;initialDoc=B.splitBaseline.read(doc)}else{initialKey=doc._projectId;initialBaseline=null;initialDoc=B.clone(doc)}}
 
- async function confirmDiscard(){const owner=a.get();try{await saveBeforeLeaving();return a.get()===owner&&(!owner||!B.library.isDirty(owner))}catch(e){a.status('保存未完成：'+e.message+'；当前工程保留');return false}}
+ let leaveDialog=null,navigatingFrom=null;
+ async function confirmDiscard(){
+  const owner=a.get();
+  if(!owner||!B.library.isDirty(owner))return true;
+  if(leaveDialog)return false;
+  const d=modal('离开当前工程','<p>当前工程有未保存修改。</p><footer><button data-stay>继续编辑</button><button data-discard>放弃修改</button><button data-save class="primary">保存工程并离开</button></footer>');
+  d.classList.add('studio-small-dialog');leaveDialog=d;
+  return new Promise(resolve=>{
+   let approved=false;
+   d.addEventListener('close',()=>{leaveDialog=null;resolve(approved&&a.get()===owner)},{once:true});
+   d.querySelector('[data-stay]').onclick=()=>d.close();
+   d.querySelector('[data-discard]').onclick=()=>{approved=true;d.close()};
+   d.querySelector('[data-save]').onclick=async()=>{
+    if(a.get()!==owner){d.close();return}
+    const buttons=d.querySelectorAll('button');
+    buttons.forEach(button=>button.disabled=true);
+    try{
+     await saveProject();
+     approved=a.get()===owner&&!B.library.isDirty(owner);
+     if(approved)d.close();
+     else d.querySelector('p').textContent='工程尚有未保存修改，可再次保存或继续编辑。';
+    }catch(error){d.querySelector('p').textContent='保存失败：'+error.message+'。当前工程仍在页面中。'}
+    finally{buttons.forEach(button=>button.disabled=false)}
+   };
+   d.querySelector('[data-stay]').focus();
+  });
+ }
 
  const resetButton=document.createElement('button');resetButton.id='reset-initial';resetButton.textContent='↺ 回到初始';resetButton.title='恢复已生成结果的初始状态，可撤销';resetButton.disabled=true;document.getElementById('undo').after(resetButton);
  resetButton.onclick=async()=>{if(busy()||!initialDoc||!a.get())return;const before=B.clone(a.get());processing=true;try{ids.clear();a.select(null);await a.restore(B.clone(initialDoc));await a.finish(before,'回到初始')}catch(e){await a.restore(before);a.status(e.message)}finally{processing=false;sync();a.refreshControls?.()}};
@@ -74,31 +70,12 @@ window.ShijieStudio={
  const saveProjectButton=document.getElementById('save-project');
  async function saveProject(){
   const owner=a.get();if(!owner)return;
-  clearTimeout(saveTimer);
   if(B.library.requiresManualExport)return downloadProjectFile();
-  const directory=B.library.resolveDirectory?await B.library.resolveDirectory():B.library.directory?.();
-  if(a.get()!==owner)throw Error('当前工程已改变，请重新保存');
-  autoDirectories.set(owner._projectId,directory);
-  return persistRecovery(owner,{manual:true});
+  return persistRecovery(owner);
  }
- async function saveBeforeLeaving(){
-  const owner=a.get();if(!owner)return;
-  await saveCheckpoint('离开工程');
-  if(a.get()!==owner||B.library.isDirty(owner))throw Error('当前工程还有未保存修改，工程保留');
- }
-
- async function saveCheckpoint(reason='关键节点'){
-  const doc=a.get();if(!doc)return;if(!doc._projectId)doc._projectId=B.id();
-  const projectId=doc._projectId,origin=autoDirectories.get(projectId);
-  const directory=B.library.resolveDirectory?await B.library.resolveDirectory():B.library.directory?.();
-  if(a.get()!==doc||doc._projectId!==projectId)throw Error('当前工程已改变，保存未执行；已有结果保留');
-  if(origin&&directory!==origin)throw Error('工程目录已切换，请点击保存工程确认保存位置');
-  if(!origin)autoDirectories.set(doc._projectId,directory);
-  if(!B.library.isDirty(doc))return;
-  return persistRecovery(doc,{checkpoint:true,reason});
- }
+ async function saveCheckpoint(){save()}
  async function downloadProjectFile(){if(busy()||!a.get())return;let url;try{const doc=a.get(),filename=(String(doc.title||'').trim()||'未命名工程').replace(/[\\/:*?"<>|\x00-\x1f]/g,'-').slice(0,120)+(currentKind()==='interaction'?'.aiinteraction-project':a.kind==='web'?'.ai-split.json':'.scene.json');const contents=currentKind()==='interaction'?ShijieProjectCodec.stringifyInteraction(doc):ShijieProjectCodec.stringify(doc);url=URL.createObjectURL(new Blob([contents],{type:'application/json'}));if(globalThis.chrome?.downloads)await chrome.downloads.download({url,filename,saveAs:true});else{const link=document.createElement('a');link.href=url;link.download=filename;link.click()}a.status('工程文件下载已发起')}catch(e){a.status('下载失败：'+e.message)}finally{if(url)setTimeout(()=>URL.revokeObjectURL(url),60000)}}
- if(saveProjectButton){saveProjectButton.onclick=()=>{saveProject().catch(e=>{recoveryError(e)})};saveProjectButton.title='保存到工程库'}
+ if(saveProjectButton){saveProjectButton.onclick=()=>{saveProject().catch(e=>{recoveryError(e)})};saveProjectButton.title='将当前修改写入工程；导出 PNG 或 PSD 只生成交付文件'}
  document.body.classList.add('studio-enabled');
  const bar=document.createElement('div');bar.className='studio-bar';bar.innerHTML=`<span class="studio-count">未选择图层</span><button data-action="group" title="Ctrl+G">分组</button><button data-action="ungroup" title="Ctrl+Shift+G">解组</button><button data-action="align-menu">对齐 ▾</button><label class="studio-check"><input id="studio-snap" type="checkbox" checked>吸附</label><span class="studio-spacer"></span><button data-action="history">历史</button>`;
  document.querySelector('.toolbar').before(bar);
@@ -138,7 +115,44 @@ window.ShijieStudio={
  const rowSelector='[data-layer],[data-id],[data-studio-group]',rowId=el=>el?.dataset.layer||el?.dataset.studioGroup||el?.dataset.id;
  const layerThumbs=new Map();
  function layerThumbnail(src){if(layerThumbs.has(src))return layerThumbs.get(src);const pending=new Promise(resolve=>{const im=new Image();im.onload=()=>{try{const c=document.createElement('canvas');c.width=c.height=96;const ctx=c.getContext('2d',{willReadFrequently:true}),scale=Math.min(96/im.naturalWidth,96/im.naturalHeight),w=Math.max(1,Math.round(im.naturalWidth*scale)),h=Math.max(1,Math.round(im.naturalHeight*scale));ctx.drawImage(im,0,0,w,h);const data=ctx.getImageData(0,0,w,h).data;let l=w,t=h,r=-1,b=-1;for(let y=0;y<h;y++)for(let x=0;x<w;x++)if(data[(y*w+x)*4+3]){l=Math.min(l,x);r=Math.max(r,x);t=Math.min(t,y);b=Math.max(b,y)}const out=document.createElement('canvas');out.width=out.height=64;if(r>=l){const sx=l/scale,sy=t/scale,sw=(r-l+1)/scale,sh=(b-t+1)/scale,k=Math.min(58/sw,58/sh);out.getContext('2d').drawImage(im,sx,sy,sw,sh,(64-sw*k)/2,(64-sh*k)/2,sw*k,sh*k)}resolve(out.toDataURL())}catch{resolve(src)}};im.onerror=()=>resolve(null);im.src=src});layerThumbs.set(src,pending);while(layerThumbs.size>32)layerThumbs.delete(layerThumbs.keys().next().value);return pending}
- if(a.kind==='image'){const layerPanel=a.layerRoot.closest('.layers');if(layerPanel){const resize=document.createElement('div');resize.className='studio-layer-resizer';resize.tabIndex=0;resize.setAttribute('role','separator');resize.setAttribute('aria-label','调整图层栏宽度');resize.setAttribute('aria-orientation','vertical');layerPanel.append(resize);new ResizeObserver(()=>resize.setAttribute('aria-valuenow',String(Math.round(layerPanel.getBoundingClientRect().width)))).observe(layerPanel);const width=value=>{const w=Math.round(Math.max(200,Math.min(420,innerWidth*.3,value)));document.body.style.setProperty('--layer-panel-width',w+'px');resize.setAttribute('aria-valuenow',String(w));try{localStorage.setItem('shijie.layer-panel-width',String(w))}catch{}};let stored;try{stored=Number(localStorage.getItem('shijie.layer-panel-width'))}catch{}if(stored)width(stored);else resize.setAttribute('aria-valuenow',String(Math.round(layerPanel.getBoundingClientRect().width)));resize.onpointerdown=e=>{if(e.button!==0)return;e.preventDefault();resize.setPointerCapture(e.pointerId);const start=e.clientX,w=layerPanel.getBoundingClientRect().width;resize.onpointermove=event=>width(w+event.clientX-start);resize.onpointerup=resize.onpointercancel=()=>resize.onpointermove=null};resize.onkeydown=e=>{if(['ArrowLeft','ArrowRight'].includes(e.key)){e.preventDefault();width(layerPanel.getBoundingClientRect().width+(e.key==='ArrowRight'?16:-16))}};window.addEventListener('resize',()=>{if(document.body.style.getPropertyValue('--layer-panel-width'))width(layerPanel.getBoundingClientRect().width)})}}
+ if(a.kind==='image'){
+  const panel=a.layerRoot.closest('.layers'),workspace=panel?.closest('.workspace');
+  if(workspace){
+   const handle=document.createElement('div'),key='shijie.layer-panel-width';
+   handle.className='studio-layer-resizer';handle.tabIndex=0;
+   handle.setAttribute('role','separator');handle.setAttribute('aria-label','调整图层栏宽度');
+   handle.setAttribute('aria-orientation','vertical');handle.setAttribute('aria-controls',a.layerRoot.id);
+   handle.title='拖动调整图层栏宽度';workspace.append(handle);
+   let preferred=0,pointer=null;
+   try{preferred=Number(localStorage.getItem(key))||0}catch{}
+   function limits(){
+    const right=workspace.querySelector('.properties')?.offsetWidth||0;
+    const max=Math.max(160,Math.min(760,Math.floor(workspace.clientWidth-right-260)));
+    return {min:Math.min(180,max),max};
+   }
+   function place(){
+    const w=panel.offsetWidth,{min,max}=limits();
+    handle.style.left=(panel.offsetLeft+w)+'px';
+    handle.setAttribute('aria-valuenow',String(w));handle.setAttribute('aria-valuemin',String(min));handle.setAttribute('aria-valuemax',String(max));
+   }
+   function applyWidth(value){
+    const {min,max}=limits(),w=Math.round(Math.min(max,Math.max(min,value)));
+    document.body.style.setProperty('--layer-panel-width',w+'px');place();return w;
+   }
+   function remember(value){preferred=value;try{localStorage.setItem(key,String(value))}catch{}}
+   new ResizeObserver(()=>{if(preferred>0&&pointer===null&&workspace.clientWidth&&innerWidth>780)applyWidth(preferred);else place()}).observe(workspace);
+   new ResizeObserver(place).observe(panel);
+   handle.onpointerdown=e=>{
+    if(e.button!==0||pointer!==null)return;
+    e.preventDefault();handle.setPointerCapture(e.pointerId);
+    pointer={id:e.pointerId,x:e.clientX,width:panel.offsetWidth};handle.classList.add('is-dragging');
+   };
+   handle.onpointermove=e=>{if(pointer?.id===e.pointerId)applyWidth(pointer.width+e.clientX-pointer.x)};
+   handle.onlostpointercapture=()=>{if(pointer){remember(panel.offsetWidth);pointer=null;handle.classList.remove('is-dragging')}};
+   handle.onkeydown=e=>{if(['ArrowLeft','ArrowRight'].includes(e.key)){e.preventDefault();remember(applyWidth(panel.offsetWidth+(e.key==='ArrowRight'?16:-16)))}};
+   if(preferred>0&&innerWidth>780)applyWidth(preferred);place();
+  }
+ }
  function decorate(){a.decorate?.();const map=entries();for(let el of a.layerRoot.querySelectorAll(rowSelector)){const id=rowId(el),item=map.get(id);if(!item)continue;if(el.tagName==='BUTTON'){const replacement=document.createElement('div');for(const attr of el.attributes)replacement.setAttribute(attr.name,attr.value);replacement.tabIndex=0;replacement.append(...el.childNodes);el.replaceWith(replacement);el=replacement}el.classList.add('studio-layer-row');if(a.kind==='image'&&item.node.type==='image'&&item.node.src){const tag=el.querySelector('.tag');if(tag&&tag.dataset.thumbnailSource!==item.node.src){tag.dataset.thumbnailSource=item.node.src;const image=document.createElement('img');image.className='studio-layer-thumbnail';image.alt='';image.draggable=false;tag.replaceChildren(image);const src=item.node.src;layerThumbnail(src).then(value=>{if(value&&tag.isConnected&&tag.dataset.thumbnailSource===src)image.src=value})}}el.classList.toggle('studio-selected',ids.has(id));el.classList.toggle('studio-layer-hidden',!item.visible);el.classList.toggle('studio-layer-locked',item.locked);if(el.matches('[role=treeitem],[role=option]'))el.setAttribute('aria-selected',String(ids.has(id)));el.draggable=!busy()&&!item.locked&&!(a.kind==='web'&&item.node===a.get()?.root);el.querySelectorAll('.layer-toggle').forEach(b=>b.remove());let controls=el.querySelector('.studio-layer-controls');if(!controls){controls=document.createElement('span');controls.className='studio-layer-controls';el.append(controls)}controls.replaceChildren();for(const key of ['visible','locked']){const own=key==='visible'?item.node.visible!==false:!!item.node.locked;let inherited=false,parent=item.parent;while(parent){if(a.independent?.())break;const ancestor=map.get(parent);if(!ancestor)break;if(key==='locked'?ancestor.node.locked:ancestor.node.visible===false)inherited=true;parent=ancestor.parent}const active=key==='visible'?item.visible:item.locked,b=document.createElement('button');b.type='button';b.dataset.layerControl=key;b.innerHTML='<svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">'+(key==='visible'?'<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>'+(active?'':'<path d="M3 3 21 21"/>'):'<rect x="5" y="10" width="14" height="11" rx="2"/><path d="'+(active?'M8 10V7a4 4 0 0 1 8 0v3':'M8 10V7a4 4 0 0 1 8 0')+'"/>')+'</svg>';if(key==='locked'){const icon=b.querySelector('svg');icon.dataset.lockState=active?'locked':'unlocked';icon.innerHTML=(active?'<rect x="5" y="10" width="14" height="11" rx="2" fill="currentColor" fill-opacity=".22"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/><path d="M12 14v3"/>':'<rect x="4" y="10" width="14" height="11" rx="2"/><path d="M9 10V6a4 4 0 0 1 8 0"/>')}b.setAttribute('aria-label',(key==='visible'?(own?'隐藏':'显示'):(own?'解锁':'锁定'))+' '+(item.node.name||id));b.setAttribute('aria-pressed',String(key==='visible'?!active:active));b.title=inherited?'继承父组'+(key==='visible'?'隐藏':'锁定')+'，请先调整父组':b.getAttribute('aria-label');b.classList.toggle('inherited',inherited);b.disabled=busy()||(inherited&&key==='locked');b.draggable=false;controls.append(b)}} }
  let layerDrag=null;
  function clearLayerDrop(){a.layerRoot.querySelectorAll('.studio-drop-above,.studio-drop-below').forEach(el=>el.classList.remove('studio-drop-above','studio-drop-below'))}
@@ -150,16 +164,17 @@ window.ShijieStudio={
  a.layerRoot.addEventListener('dragend',()=>{layerDrag=null;clearLayerDrop()});
 
  function overlay(){const b=box();frame.hidden=imageEditing||!b||!a.canSelect();if(!b)return;const r=a.rect(b);Object.assign(frame.style,{left:r.x+'px',top:r.y+'px',width:r.width+'px',height:r.height+'px'});frame.classList.toggle('is-locked',selectedEntries().some(e=>e.locked));frame.querySelector('span').textContent=(ids.size>1?ids.size+' 个图层 · ':'')+Math.round(b.width)+' × '+Math.round(b.height);const v=viewport.getBoundingClientRect();frame.style.clipPath=`inset(${Math.max(-22,v.top-r.y)}px ${Math.max(0,r.x+r.width-v.right)}px ${Math.max(0,r.y+r.height-v.bottom)}px ${Math.max(0,v.left-r.x)}px)`}
- const recoveryState=document.createElement('span');recoveryState.id='studio-recovery-state';Object.assign(recoveryState.style,{fontSize:'10px',whiteSpace:'nowrap'});recoveryState.setAttribute('role','status');projectControls.append(recoveryState);function recoveryError(e){if(e?.name==='AbortError'){recoveryState.textContent='未完成文件夹选择 · 未保存';recoveryState.style.color='#ffb39f';recoveryState.title='浏览器未完成文件夹选择，尚未写入；当前修改仍在页面中';a.status('文件夹选择未完成，尚未保存；当前内容保留，请重新选择保存文件夹。');return}recoveryState.textContent='保存失败 · 未保存';recoveryState.style.color='#ffb39f';recoveryState.title=e.message;a.status('保存失败：'+e.message+'。当前修改仍在页面中，请重试保存或下载工程文件。')}function recoverySaved(entry){const t=B.recoveryTime?.(entry);recoveryState.textContent='已保存';recoveryState.style.color='';recoveryState.title=t?'保存于 '+new Date(t).toLocaleTimeString('zh-CN',{hour12:false}):'已保存工程'}
+ const recoveryState=document.createElement('span');recoveryState.id='studio-recovery-state';Object.assign(recoveryState.style,{fontSize:'10px',whiteSpace:'nowrap'});recoveryState.setAttribute('role','status');projectControls.append(recoveryState);function recoveryError(e){if(e?.name==='AbortError'){recoveryState.textContent='未完成文件夹选择 · 未保存';recoveryState.style.color='#ffb39f';recoveryState.title='浏览器未完成文件夹选择，尚未写入；当前修改仍在页面中';a.status('文件夹选择未完成，尚未保存；当前内容保留，请重新选择保存文件夹。');return}recoveryState.textContent='保存失败 · 未保存';recoveryState.style.color='#ffb39f';recoveryState.title=e.message;a.status('保存失败：'+e.message+'。当前修改仍在页面中，请重试保存或下载工程文件。')}function recoverySaved(entry){saveProjectButton?.classList.remove('has-unsaved-changes');const t=B.recoveryTime?.(entry);recoveryState.textContent='已保存';recoveryState.style.color='';recoveryState.title=t?'保存于 '+new Date(t).toLocaleTimeString('zh-CN',{hour12:false}):'已保存工程'}
 
- async function persistRecovery(doc,options={}){if(!doc)return;if(!doc._projectId)doc._projectId=B.id();const key=doc._projectId;if(a.get()===doc){rememberTabProject(doc);recoveryState.textContent='正在保存';recoveryState.style.color='';recoveryState.title=options.checkpoint?'正在保存：'+(options.reason||'关键节点'):'正在手动保存工程'}try{const entry=await B.library.put(doc,a.kind,options);reloadRecovery?.schedule(doc);await reloadRecovery?.flush();if(a.get()===doc&&doc._projectId===key&&!B.library.isDirty(doc)){recoverySaved(entry);if(options.manual)a.status('工程已保存到本地'+(entry?.coverWarning?'；'+entry.coverWarning:''));rememberTabProject(doc)}else if(a.get()===doc)save();return entry}catch(e){if(a.get()===doc&&doc._projectId===key){recoveryError(e);if(options.manual)a.status('保存失败：'+e.message)}throw e}}
+ async function persistRecovery(doc){if(!doc)return;if(!doc._projectId)doc._projectId=B.id();const key=doc._projectId;if(a.get()===doc){rememberTabProject(doc);recoveryState.textContent='正在保存';recoveryState.style.color='';recoveryState.title='正在手动保存工程'}try{const entry=await B.library.put(doc,a.kind,{manual:true});if(a.get()===doc&&doc._projectId===key&&!B.library.isDirty(doc)){recoverySaved(entry);a.status('工程已保存到本地'+(entry?.coverWarning?'；'+entry.coverWarning:''));rememberTabProject(doc)}else if(a.get()===doc)save();return entry}catch(e){if(a.get()===doc&&doc._projectId===key){recoveryError(e);a.status('保存失败：'+e.message)}throw e}}
  function save(){
-  clearTimeout(saveTimer);const doc=a.get();rememberTabProject(doc);if(!restoringProject)reloadRecovery?.schedule(doc);
-  if(!doc){recoveryState.textContent='';recoveryState.title='';return}
-  if(!autoDirectories.has(doc._projectId))autoDirectories.set(doc._projectId,B.library.directory?.());const dirty=B.library.isDirty(doc);saveProjectButton?.classList.toggle('has-unsaved-changes',dirty);recoveryState.textContent=dirty?'未保存修改':'已保存';recoveryState.style.color=dirty?'#ffce84':'';recoveryState.title=dirty?'移动不自动保存；生成完成、应用或关闭工程时保存，也可点击保存工程':'当前修改已保存';
+  const doc=a.get();rememberTabProject(doc);
+  if(!doc){saveProjectButton?.classList.remove('has-unsaved-changes');recoveryState.textContent='';recoveryState.title='';return}
+  const dirty=B.library.isDirty(doc);saveProjectButton?.classList.toggle('has-unsaved-changes',dirty);recoveryState.textContent=dirty?'未保存修改':'已保存';recoveryState.style.color=dirty?'#ffce84':'';recoveryState.title=dirty?'当前修改尚未写入工程。点击「保存工程」保存；导出 PNG 或 PSD 只生成交付文件':'当前修改已保存';
  }
 
- function sync(persist=true){if(!a.get()){recoveryState.textContent='';recoveryState.title=''}const listScroll=layerScroll(),listTop=listScroll.scrollTop,listLeft=listScroll.scrollLeft;const doc=a.get();if(interactionOwner!==doc){interactionOwner=doc;layerAnchor=null;soloState=null}rememberTabProject(doc);if(a.kind==='web'){const board=document.getElementById('artboard'),bg=doc?.background;board?.classList.toggle('is-transparent-board',!!doc&&(!bg||typeof bg==='object'&&(bg.a??1)===0))}if(!doc){initialDoc=null;initialKey=null;initialBaseline=null}else if(!busy()){if(!doc._projectId)doc._projectId=B.id();if(initialKey!==doc._projectId)setInitial(doc)}if(a.kind==='image'&&doc)setInitial(doc);resetButton.disabled=busy()||!initialDoc||!doc;if(saveInitialButton)saveInitialButton.disabled=busy()||!doc?.nodes?.length;resetButton.title=a.kind==='image'&&!initialDoc?'尚未设置初始，请先点击“保存为初始”':'恢复保存的初始图层和布局，可撤销';selectMode.disabled=busy()||!doc;const map=entries();for(const id of ids)if(!map.has(id))ids.delete(id);const primary=a.primary();if(!primary)ids.clear();if(primary&&map.has(primary)&&!ids.has(primary)){ids.clear();ids.add(primary)}bar.querySelector('.studio-count').textContent=ids.size?'已选 '+ids.size+' 层':'Shift 连选 · Ctrl 增减选择';for(const b of bar.querySelectorAll('button'))b.disabled=busy()||(!doc&&!['projects'].includes(b.dataset.action))||(!ids.size&&['group','ungroup','align-menu','export'].includes(b.dataset.action));if(regionButton){regionButton.disabled=busy()||!doc||!a.canSelect()||!(doc.comparisonSource||doc.source);if(regionButton.disabled)setRegionMode(false)}libraryButton.disabled=busy();historyButton.disabled=busy()||!doc;decorate();listScroll.scrollTop=listTop;listScroll.scrollLeft=listLeft;overlay();stylePanel?.sync();window.syncWebUI?.();if(persist)save()}
+ let lastStatusDoc=null;
+ function sync(persist=true){if(!a.get()){recoveryState.textContent='';recoveryState.title=''}const listScroll=layerScroll(),listTop=listScroll.scrollTop,listLeft=listScroll.scrollLeft;const doc=a.get();if(interactionOwner!==doc){interactionOwner=doc;layerAnchor=null;soloState=null}rememberTabProject(doc);if(a.kind==='web'){const board=document.getElementById('artboard'),bg=doc?.background;board?.classList.toggle('is-transparent-board',!!doc&&(!bg||typeof bg==='object'&&(bg.a??1)===0))}if(!doc){initialDoc=null;initialKey=null;initialBaseline=null}else if(!busy()){if(!doc._projectId)doc._projectId=B.id();if(initialKey!==doc._projectId)setInitial(doc)}if(a.kind==='image'&&doc)setInitial(doc);resetButton.disabled=busy()||!initialDoc||!doc;if(saveInitialButton)saveInitialButton.disabled=busy()||!doc?.nodes?.length;resetButton.title=a.kind==='image'&&!initialDoc?'尚未设置初始，请先点击“保存为初始”':'恢复保存的初始图层和布局，可撤销';selectMode.disabled=busy()||!doc;const map=entries();for(const id of ids)if(!map.has(id))ids.delete(id);const primary=a.primary();if(!primary)ids.clear();if(primary&&map.has(primary)&&!ids.has(primary)){ids.clear();ids.add(primary)}bar.querySelector('.studio-count').textContent=ids.size?'已选 '+ids.size+' 层':'Shift 连选 · Ctrl 增减选择';for(const b of bar.querySelectorAll('button'))b.disabled=busy()||(!doc&&!['projects'].includes(b.dataset.action))||(!ids.size&&['group','ungroup','align-menu','export'].includes(b.dataset.action));if(regionButton){regionButton.disabled=busy()||!doc||!a.canSelect()||!(doc.comparisonSource||doc.source);if(regionButton.disabled)setRegionMode(false)}libraryButton.disabled=busy();historyButton.disabled=busy()||!doc;decorate();listScroll.scrollTop=listTop;listScroll.scrollLeft=listLeft;overlay();stylePanel?.sync();window.syncWebUI?.();if(persist||doc!==lastStatusDoc){lastStatusDoc=doc;save()}}
  async function commit(label,change){if(busy()||!a.get())return;try{processing=true;await a.commit(change,label)}catch(e){a.status(e.message)}finally{processing=false;sync();a.refreshControls?.()}}
  const stylePanel=window.ShijieLayerStylePanel?.mount({host:document.getElementById(a.kind==='image'?'inspector-edit':'design-panel'),adapter:a,selection:()=>[...ids],busy,commit});
  function clearGuides(){gx.hidden=gy.hidden=true}
@@ -184,15 +199,15 @@ window.ShijieStudio={
  function closeMenu(){menu?.remove();menu=null}
  function menuAt(x,y,items){closeMenu();menu=document.createElement('div');menu.className='studio-menu';menu.setAttribute('role','menu');for(const [key,label] of items){const b=document.createElement('button');b.textContent=label;b.setAttribute('role','menuitem');b.onclick=()=>{closeMenu();typeof key==='function'?key():run(key)};menu.append(b)}document.body.append(menu);const r=menu.getBoundingClientRect();menu.style.left=Math.max(8,Math.min(innerWidth-r.width-8,x))+'px';menu.style.top=Math.max(8,Math.min(innerHeight-r.height-8,y))+'px'}
  const contextItems=[['copy','复制图层  Ctrl+C'],['paste','粘贴图层'],['duplicate','创建副本  Ctrl+J'],['select-all-layers','选择全部图层  Ctrl+Alt+A'],['invert-layers','反选图层'],['deselect-layers','取消图层选择'],['rename','重命名'],['group','分组  Ctrl+G'],['ungroup','解除分组'],['front','置于顶层'],['back','置于底层'],['lock','锁定 / 解锁'],['hide','隐藏 / 显示'],['export','导出所选…'],['delete','删除所选  Delete']];
- for(const host of [viewport,a.layerRoot,frame])host.addEventListener('contextmenu',e=>{if(busy())return;const row=e.target.closest('[data-layer],[data-id],[data-studio-group]'),hit=host===a.layerRoot?(row?.dataset.layer||row?.dataset.studioGroup||row?.dataset.id):a.hit(e),id=hit?(host===a.layerRoot?hit:pick(hit,e.altKey)):null;const contextSelection=new Set(ids);if(id&&!ids.has(id))select([id],host===a.layerRoot);e.preventDefault();e.stopPropagation();const stack=host===a.layerRoot?[]:hitStack(a.point(e)),map=entries(),items=stack.map(key=>[()=>select([key],true),'选择图层：'+(map.get(key)?.node.name||key)]);menuAt(e.clientX,e.clientY,[...items,...contextItems.map(item=>item[0]==='invert-layers'?[()=>select(window.ShijieStudio.panelIds(entries()).filter(key=>!contextSelection.has(key))),item[1]]:item)])});
+ for(const host of [viewport,a.layerRoot,frame])host.addEventListener('contextmenu',e=>{if(busy())return;const row=e.target.closest('[data-layer],[data-id],[data-studio-group]'),hit=host===a.layerRoot?(row?.dataset.layer||row?.dataset.studioGroup||row?.dataset.id):a.hit(e),id=hit?(host===a.layerRoot?hit:pick(hit,e.altKey)):null;const contextSelection=new Set(ids);if(id&&!ids.has(id))select([id],host===a.layerRoot);e.preventDefault();e.stopPropagation();const stack=host===a.layerRoot?[]:hitStack(a.point(e)),map=entries(),items=stack.map(key=>[()=>select([key],true),'选择图层：'+(map.get(key)?.node.name||key)]);if(a.kind==='image'&&id&&ids.size===1&&a.styleTarget?.(id))items.push([()=>document.dispatchEvent(new Event('shijie-layer-style')),'图层样式']);menuAt(e.clientX,e.clientY,[...items,...contextItems.map(item=>item[0]==='invert-layers'?[()=>select(window.ShijieStudio.panelIds(entries()).filter(key=>!contextSelection.has(key))),item[1]]:item)])});
  document.addEventListener('pointerdown',e=>{if(menu&&!menu.contains(e.target)&&!bar.contains(e.target))closeMenu()},true);
- function modal(title,body){const d=document.createElement('dialog');d.className='studio-dialog';d.innerHTML=`<header><div><small>工程管理 · DESIGNED BY XT</small><h2>${B.escape(title)}</h2></div><button data-close aria-label="关闭">×</button></header><div class="studio-dialog-body">${body}</div>`;document.body.append(d);d.querySelector('[data-close]').onclick=()=>d.close();d.addEventListener('close',()=>d.remove());if(title==='打开工程'||title==='处理保存冲突'||document.querySelector('.studio-project-library-dialog[open]')){d.classList.add('studio-project-library-dialog');window.ShijieInlinePanels?.close();d.showModal()}else window.ShijieInlinePanels.open(d);return d}
+ function modal(title,body){const d=document.createElement('dialog');d.className='studio-dialog';d.innerHTML=`<header><div><small>工程管理 · DESIGNED BY XT</small><h2>${B.escape(title)}</h2></div><button data-close aria-label="关闭">×</button></header><div class="studio-dialog-body">${body}</div>`;document.body.append(d);d.querySelector('[data-close]').onclick=()=>d.close();d.addEventListener('close',()=>d.remove());if(title==='打开工程'||title==='离开当前工程'||title==='处理保存冲突'||document.querySelector('.studio-project-library-dialog[open]')){d.classList.add('studio-project-library-dialog');if(title==='打开工程')d.setAttribute('closedby','any');window.ShijieInlinePanels?.close();d.showModal()}else window.ShijieInlinePanels.open(d);return d}
  function rename(){if(!ids.size)return;const d=modal('重命名图层','<label>名称<input id="studio-rename" maxlength="120"></label><footer><button class="primary" id="studio-rename-ok">保存名称</button></footer>'),input=d.querySelector('input');input.value=selectedEntries()[0]?.node.name||'';input.focus();input.select();const apply=()=>{const value=input.value.trim();if(!value)return;d.close();commit('重命名',()=>a.mutate('rename',roots(),value))};d.querySelector('#studio-rename-ok').onclick=apply;input.onkeydown=e=>{if(e.key==='Enter')apply()}}
  async function exportSelection(){if(!ids.size)return;if(a.openExport){a.openExport();return;}const b=box(),d=modal('导出所选图层',`<p class="studio-note">${ids.size} 个图层 · 按所选范围裁切 · 画布底色不包含在内</p><div class="studio-export-options"><label>格式<select id="studio-export-format"><option value="png">透明 PNG</option><option value="svg">SVG · 文字与矢量</option><option value="psd">分层 PSD</option></select></label><label>四周留白（像素）<input id="studio-export-padding" type="number" min="0" max="256" value="0"></label></div><p class="studio-note">${Math.ceil(b.width)} × ${Math.ceil(b.height)} px。图层自身的不透明背景会保留。</p><footer><span id="studio-export-status"></span><button class="primary" id="studio-export-go">导出所选</button></footer>`);d.querySelector('#studio-export-go').onclick=async e=>{e.target.disabled=true;processing=true;try{await a.export(roots(),d.querySelector('#studio-export-format').value,Math.max(0,Math.min(256,+d.querySelector('#studio-export-padding').value||0)));a.status('所选图层已导出');d.close()}catch(err){d.querySelector('#studio-export-status').textContent=err.message;e.target.disabled=false}finally{processing=false;sync(false);a.refreshControls?.()}}}
  async function projects(){
-  const listStarted=performance.now(),scope=workspaceKind();clearTimeout(saveTimer);
+  const listStarted=performance.now(),scope=workspaceKind();
   const currentInScope=()=>!!a.get()&&currentKind()===scope;
-  const d=modal('打开工程','<section class="studio-project-location" hidden><label for="studio-project-directory">本地工程目录</label><div class="studio-project-directory-row"><input id="studio-project-directory" aria-label="本地工程目录" placeholder="填写本地工程文件夹的完整路径" disabled><button id="studio-project-connect" disabled>连接目录</button><button id="studio-project-refresh" disabled>刷新列表</button></div><p id="studio-project-directory-status" role="status">正在读取本地工程目录…</p></section><div class="studio-project-tools"><input id="studio-project-search" aria-label="搜索工程名称" placeholder="搜索工程名称"><button id="studio-project-import">导入外部工程</button><button id="studio-project-download">导出当前工程</button><button id="studio-project-copy">当前工程另存副本</button><button id="studio-project-rename">修改当前工程名</button><button id="studio-project-clear-browser">清理已迁移缓存</button></div><div class="studio-project-sections"></div>'),container=d.querySelector('.studio-project-sections'),controller=new AbortController(),cards=new Map();d.addEventListener('close',()=>controller.abort(),{once:true});
+  const d=modal('打开工程','<section class="studio-project-location" hidden><label for="studio-project-directory">本地工程目录</label><div class="studio-project-directory-row"><input id="studio-project-directory" aria-label="本地工程目录" placeholder="填写本地工程文件夹的完整路径" disabled><button id="studio-project-connect" disabled>连接目录</button><button id="studio-project-refresh" disabled>刷新列表</button></div><p id="studio-project-directory-status" role="status">正在读取本地工程目录…</p></section><div class="studio-project-tools"><input id="studio-project-search" aria-label="搜索工程名称" placeholder="搜索工程名称"><button id="studio-project-import">导入外部工程</button><button id="studio-project-download">导出当前工程</button><button id="studio-project-copy">创建当前工程副本</button><button id="studio-project-rename">修改当前工程名</button><button id="studio-project-clear-browser">清理已迁移缓存</button></div><div class="studio-project-sections"></div>'),container=d.querySelector('.studio-project-sections'),controller=new AbortController(),cards=new Map();d.addEventListener('close',()=>controller.abort(),{once:true});
   d.querySelector('h2').textContent='打开'+kindLabel[scope];
   d.querySelector('#studio-project-import').disabled=!importInput;
   d.querySelector('#studio-project-import').onclick=()=>{
@@ -234,12 +249,12 @@ window.ShijieStudio={
     return;
    }
    openingProject=true;const button=cards.get(p.id)?.querySelector('.studio-project-open');if(button)button.disabled=true;directoryStatus.textContent='正在打开「'+p.title+'」…';
-   try{clearTimeout(saveTimer);await saveCheckpoint('切换工程');await a.flush?.();if(a.get()!==owned||controller.signal.aborted)return;
+   try{await a.flush?.();if(!await confirmDiscard()){directoryStatus.textContent='已保留当前工程';return}if(a.get()!==owned||controller.signal.aborted)return;
     await new Promise(resolve=>requestAnimationFrame(()=>setTimeout(resolve,0)));
     const latest=await B.library.get(p.id);if(a.get()!==owned||controller.signal.aborted)return;
     if(!latest?.doc)throw Error('工程不存在，请刷新目录列表');
     if(entryKind(latest)!==scope)throw Error('该工程类型已变化，请刷新列表。');
-    select([]);await a.load(latest.doc);sync(false);d.close();
+    select([]);await a.load(latest.doc,{takeOwnership:true});sync(false);d.close();
     if(scope==='interaction')await window.ShijieInteraction.enter();
    }catch(e){
     a.status(e.message);directoryStatus.textContent=e.message;directoryStatus.classList.add('error');
@@ -252,15 +267,42 @@ window.ShijieStudio={
     if(action==='delete'){
      const owned=a.get(),active=owned?._projectId===p.id,confirm=modal(p.source==='delivery'?'暂时移出列表':'删除工程','<p class="studio-note">'+(p.source==='delivery'?'暂时从列表移出「':'确定删除「')+B.escape(p.title)+'」？'+(active?'当前画布也会关闭。':'')+(p.source==='delivery'?' 刷新页面后重新显示，磁盘上的工程、PSD和原图都保留。':' 已下载的工程文件不受影响。')+'</p><footer><button id="project-cancel">取消</button><button id="project-delete-confirm" class="studio-danger">删除工程</button></footer>');
      if(p.source==='delivery')confirm.querySelector('#project-delete-confirm').textContent='暂时移出列表';confirm.classList.add('studio-small-dialog');confirm.querySelector('#project-cancel').onclick=()=>confirm.close();
-     confirm.querySelector('#project-delete-confirm').onclick=async e=>{e.target.disabled=true;try{if(active)clearTimeout(saveTimer);await B.library.remove(p.id,p.kind);if(active&&a.get()===owned&&a.get()?._projectId===p.id){await a.closeProject();ids.clear();sync(false)}list=list.filter(x=>x.id!==p.id);confirm.close();show();a.status(p.source==='delivery'?'已暂时移出列表，刷新后恢复；磁盘文件保留':'工程已删除')}catch(err){e.target.disabled=false;a.status('删除失败：'+err.message)}};return;
+     confirm.querySelector('#project-delete-confirm').onclick=async e=>{e.target.disabled=true;try{await B.library.remove(p.id,p.kind);if(active&&a.get()===owned&&a.get()?._projectId===p.id){await a.closeProject();ids.clear();sync(false)}list=list.filter(x=>x.id!==p.id);confirm.close();show();a.status(p.source==='delivery'?'已暂时移出列表，刷新后恢复；磁盘文件保留':'工程已删除')}catch(err){e.target.disabled=false;a.status('删除失败：'+err.message)}};return;
     }
+    if(busy()||openingProject)return;
+    const owner=a.get(),isCurrent=owner?._projectId===p.id;
+    const original=isCurrent?owner:(await B.library.get(p.id))?.doc;
+    if(!original||a.get()!==owner||controller.signal.aborted)return;
     if(action==='rename'){
-     const edit=modal('重命名工程','<label>工程名称<input id="project-name" maxlength="120"></label><footer><button id="project-name-cancel">取消</button><button id="project-name-save" class="primary">保存名称</button></footer>');edit.classList.add('studio-small-dialog');const input=edit.querySelector('input');input.value=p.title;input.focus();input.select();edit.querySelector('#project-name-cancel').onclick=()=>edit.close();
-     const apply=async()=>{const name=input.value.trim();if(!name)return;const button=edit.querySelector('#project-name-save');button.disabled=true;try{if(a.get()?._projectId===p.id){const owned=a.get();clearTimeout(saveTimer);await commit('重命名工程',()=>{if(a.get()!==owned||owned._projectId!==p.id)throw Error('工程已切换，此次改名未应用。');owned.title=name;owned._titleSource='manual'});clearTimeout(saveTimer);await a.flush?.();await B.library.put(owned,a.kind,{manual:true})}else await B.library.update(p.id,v=>v?{...v,title:name,doc:{...v.doc,title:name,_titleSource:'manual'}}:null);p.title=name;if(p.doc)p.doc.title=name;edit.close();show();a.status('工程已重命名')}catch(e){button.disabled=false;a.status(e.message)}};edit.querySelector('#project-name-save').onclick=apply;input.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();apply()}};return;
+     const edit=modal('重命名工程','<label>工程名称<input id="project-name" maxlength="120"></label><footer><button id="project-name-cancel">取消</button><button id="project-name-save" class="primary">应用名称</button></footer>');
+     edit.classList.add('studio-small-dialog');
+     const input=edit.querySelector('input'),button=edit.querySelector('#project-name-save');
+     input.value=original.title;input.focus();input.select();
+     edit.querySelector('#project-name-cancel').onclick=()=>edit.close();
+     button.onclick=async()=>{
+      const name=input.value.trim();if(!name||busy()||openingProject)return;
+      openingProject=true;button.disabled=true;
+      try{
+       if(a.get()!==owner||(!isCurrent&&!await confirmDiscard())||controller.signal.aborted||!edit.open)return;
+       if(!isCurrent){select([]);await a.load(original)}
+       const target=a.get();if(target?._projectId!==p.id)throw Error('工程已切换，请重新改名');
+       await a.commit(()=>{target.title=name;target._titleSource='manual'},'重命名工程');
+       edit.close();d.close();sync();if(scope==='interaction')await window.ShijieInteraction.enter();
+       a.status('已修改工程名称。点击保存工程可保留修改。');
+      }catch(error){a.status(error.message)}finally{openingProject=false;button.disabled=false}
+     };
+     input.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();button.click()}};
+     return;
     }
     if(action==='copy'){
-     const original=a.get()?._projectId===p.id?a.get():(await B.library.get(p.id))?.doc;if(!original)throw Error('工程记录已不存在');const copy=B.clone(original);copy._projectId=B.id();copy.title=(copy.title||'未命名工程')+' · 副本';await B.library.put(copy,p.kind,{manual:true});list.unshift(await B.library.get(copy._projectId));show();a.status('副本已保存到工程库');
-     try{const entry=list[0],thumbnail=await ProjectThumbnail.render(entry,controller.signal);if(!controller.signal.aborted){await B.library.cacheThumbnail(entry.id,entry.revision,thumbnail);entry.thumbnail=thumbnail;entry.thumbnailRevision=entry.revision;preview(entry,cards.get(entry.id))}}catch{}return;
+     openingProject=true;
+     try{
+      if(!await confirmDiscard()||a.get()!==owner||busy()||controller.signal.aborted)return;
+      const copy=B.prepareImportedProject(original);copy.title=(copy.title||'未命名工程')+' · 副本';
+      select([]);await a.load(copy);sync();d.close();
+      if(scope==='interaction')await window.ShijieInteraction.enter();
+      a.status('已打开未保存的工程副本。点击保存工程可将副本存入工程库。');
+     }finally{openingProject=false}
     }
    }catch(e){a.status(e.message)}
   }
@@ -277,18 +319,33 @@ window.ShijieStudio={
   try{const initialList=await B.library.list();if(!controller.signal.aborted&&!directoryAttempt){list=initialList.sort((x,y)=>(y.updated||0)-(x.updated||0));directoryInfo();show()}}catch(error){if(!controller.signal.aborted&&!directoryAttempt){directoryStatus.textContent='读取工程列表未完成：'+error.message+'；仍可点击选择文件夹';directoryStatus.classList.add('error')}}
   (async()=>{for(const p of list){if(controller.signal.aborted)return;if(p.source==='local-disk'||p.source==='delivery'||!p.doc)continue;if(p.thumbnail&&p.thumbnailRevision===p.revision)continue;try{if(!p.doc){const latest=await B.library.get(p.id);if(!latest?.doc)throw Error('工程内容暂不可用');p.doc=latest.doc}const thumbnail=await ProjectThumbnail.render(p,controller.signal);if(controller.signal.aborted)return;await B.library.cacheThumbnail(p.id,p.revision,thumbnail);p.thumbnail=thumbnail;p.thumbnailRevision=p.revision;preview(p,cards.get(p.id))}catch(e){if(controller.signal.aborted)return;p.previewFailed=true;preview(p,cards.get(p.id))}}})();
   for(const key of ['copy','rename','download'])d.querySelector('#studio-project-'+key).disabled=!currentInScope();
-  d.querySelector('#studio-project-copy').onclick=async()=>{const button=d.querySelector('#studio-project-copy'),owner=a.get();if(!owner||busy()||button.disabled)return;button.disabled=true;let switching=false;try{const before=B.clone(owner),fingerprint=JSON.stringify(before),copy=B.prepareImportedProject(before);copy.title=(copy.title||'未命名工程')+' · 副本';const saved=await B.library.put(copy,a.kind,{manual:true});if(!saved?.persistedVersion)throw Error('副本尚未保存到工程库；当前工程保留，请导出工程文件');if(a.get()!==owner||JSON.stringify(owner)!==fingerprint||busy()){a.status('副本已保存为先前快照；当前工程已有新修改或任务，仍保留当前编辑，请稍后打开副本。');return}switching=true;processing=true;select([]);await a.load(saved.doc||copy);sync(false);d.close();a.status('已另存并打开工程副本。')}catch(e){a.status('另存副本未完成：'+e.message)}finally{button.disabled=false;if(switching){processing=false;sync(false);a.refreshControls?.();if(scope==='interaction'&&currentKind()===scope)await window.ShijieInteraction.enter()}}};
-  d.querySelector('#studio-project-rename').onclick=()=>{const current=a.get();if(!current)return;const entry=list.find(p=>p.id===current._projectId);if(entry)editProject(entry,'rename');else a.status('当前工程尚未出现在工程库，请先保存后改名。')};
+  for(const action of ['copy','rename']){
+   d.querySelector('#studio-project-'+action).onclick=()=>{const doc=a.get();if(doc)editProject({id:doc._projectId},action)};
+  }
  }
- function history(){const h=a.history(),d=modal('操作历史','<div class="studio-history-list"></div>'),list=d.querySelector('.studio-history-list');h.docs.forEach((doc,i)=>{const b=document.createElement('button');b.className=i===h.index?'current':'';b.innerHTML=`<span>${i===h.index?'●':'○'}</span><div>${B.escape(doc._studioStep?.label||'打开工程')}<small>${doc._studioStep?.time?new Date(doc._studioStep.time).toLocaleTimeString():'初始状态'}${i===h.index?' · 当前':''}</small></div>`;b.onclick=async()=>{if(busy())return;d.close();select([]);await a.jump(i);sync()};list.append(b)})}
+ function history(){const h=a.history(),d=modal('操作历史','<div class="studio-history-list"></div>'),list=d.querySelector('.studio-history-list');
+  {
+   const tools=document.createElement('div');tools.className='history-baseline-actions';
+   for(const original of [resetButton,saveInitialButton].filter(Boolean)){
+    const button=document.createElement('button');button.type='button';
+    button.textContent=original.textContent;button.title=original.title;button.disabled=original.disabled;
+    button.onclick=()=>{d.close();original.click()};tools.append(button);
+   }
+   list.before(tools);
+  }
+  h.docs.forEach((doc,i)=>{const b=document.createElement('button');b.className=i===h.index?'current':'';b.innerHTML=`<span>${i===h.index?'●':'○'}</span><div>${B.escape(doc._studioStep?.label||'打开工程')}<small>${doc._studioStep?.time?new Date(doc._studioStep.time).toLocaleTimeString():'初始状态'}${i===h.index?' · 当前':''}</small></div>`;b.onclick=async()=>{if(busy())return;d.close();select([]);await a.jump(i);sync()};list.append(b)})}
  async function align(action){if(selectedEntries().some(x=>x.locked)){a.status('请先解锁所选图层');return}const chosen=roots(),map=entries();if(chosen.length<2){a.status('请先选择至少两个图层');return}const items=chosen.map(id=>({id,b:{...map.get(id).bounds}})),total=B.bounds(items.map(x=>x.b));let targets=[];if(action==='distribute-x'||action==='distribute-y'){if(items.length<3){a.status('等距排列需要至少三个图层');return}const axis=action.endsWith('x')?'x':'y',size=axis==='x'?'width':'height';items.sort((x,y)=>x.b[axis]-y.b[axis]);const first=items[0].b[axis],last=items.at(-1).b[axis]+items.at(-1).b[size],gap=(last-first-items.reduce((s,x)=>s+x.b[size],0))/(items.length-1);let pos=first;for(const item of items){targets.push({...item,to:{...item.b,[axis]:pos}});pos+=item.b[size]+gap}}else for(const item of items){const t={...item.b};if(action==='align-left')t.x=total.x;if(action==='align-center')t.x=total.x+(total.width-t.width)/2;if(action==='align-right')t.x=total.x+total.width-t.width;if(action==='align-top')t.y=total.y;if(action==='align-middle')t.y=total.y+(total.height-t.height)/2;if(action==='align-bottom')t.y=total.y+total.height-t.height;targets.push({...item,to:t})}const before=B.clone(a.get());await commit('对齐 / 等距排列',()=>targets.forEach(t=>a.preview([t.id],before,t.b,t.to)))}
- async function run(action){try{if(imageEditing)return;if(action==='projects')return await projects();if(action==='history')return history();if(busy()||!a.get())return;if(action==='select-all-layers'){select(window.ShijieStudio.panelIds(entries()));return}if(action==='invert-layers'){select(window.ShijieStudio.panelIds(entries()).filter(id=>!ids.has(id)));return}if(action==='deselect-layers'){select([]);return}if(action==='paste'){if(!clipboard){a.status('请先复制图层');return}return await commit('粘贴图层',()=>select(a.paste(B.clone(clipboard))))}if(!ids.size)return;if(action==='copy'){clipboard=a.copy(roots());a.status('已复制 '+ids.size+' 个图层');return}if(action==='export')return await exportSelection();if(action==='align-menu'){const r=bar.querySelector('[data-action=align-menu]').getBoundingClientRect();menuAt(r.left,r.bottom+5,[['align-left','左对齐'],['align-center','水平居中'],['align-right','右对齐'],['align-top','顶端对齐'],['align-middle','垂直居中'],['align-bottom','底端对齐'],['distribute-x','水平等间距'],['distribute-y','垂直等间距']]);return}if(action.startsWith('align-')||action.startsWith('distribute-'))return await align(action);if(action==='rename')return rename();if(action==='lock'||action==='hide'){const map=entries(),key=action==='lock'?'locked':'visible',current=[...ids],reference=current.find(id=>{const n=map.get(id)?.node;return n&&(key==='locked'?!n.locked:n.visible!==false&&(n.visible!==undefined||n.hidden!==true))})||current[0],changes=window.ShijieStudio.controlChanges(map,current,reference,key);return await commit(action==='lock'?'批量锁定 / 解锁':'批量隐藏 / 显示',()=>{for(const id of changes)a.mutate(action,[id])})}const chosen=roots();if(!['lock','hide'].includes(action)&&selectedEntries().some(x=>x.locked)){a.status('所选包含锁定图层，请先解锁');return}await commit({group:'分组',ungroup:'解除分组',duplicate:'复制图层',delete:'删除图层',front:'置于顶层',back:'置于底层',lock:'切换锁定',hide:'切换显示',raise:'上移一层',lower:'下移一层'}[action]||action,()=>{const next=a.mutate(action,chosen);if(next)select(next)});}catch(e){a.status(e.message)}}
+ async function run(action){try{if(imageEditing)return;if(action==='projects')return await projects();if(action==='history')return history();if(busy()||!a.get())return;if(action==='select-all-layers'){select(window.ShijieStudio.panelIds(entries()));return}if(action==='invert-layers'){select(window.ShijieStudio.panelIds(entries()).filter(id=>!ids.has(id)));return}if(action==='deselect-layers'){select([]);return}if(action==='paste'){if(!clipboard){a.status('请先复制图层');return}return await commit('粘贴图层',()=>select(a.paste(B.clone(clipboard))))}if(!ids.size)return;if(action==='copy'){clipboard=a.copy(roots());a.status('已复制 '+ids.size+' 个图层');return}if(action==='export')return await exportSelection();if(action==='align-menu'){const r=bar.querySelector('[data-action=align-menu]').getBoundingClientRect();menuAt(r.left,r.bottom+5,[['align-left','左对齐'],['align-center','水平居中'],['align-right','右对齐'],['align-top','顶端对齐'],['align-middle','垂直居中'],['align-bottom','底端对齐'],['distribute-x','水平等间距'],['distribute-y','垂直等间距']]);return}if(action.startsWith('align-')||action.startsWith('distribute-'))return await align(action);if(action==='rename')return rename();if(action==='lock'||action==='hide'){const map=entries(),key=action==='lock'?'locked':'visible',current=[...ids],reference=current.find(id=>{const n=map.get(id)?.node;return n&&(key==='locked'?!n.locked:n.visible!==false&&(n.visible!==undefined||n.hidden!==true))})||current[0],changes=window.ShijieStudio.controlChanges(map,current,reference,key);return await commit(action==='lock'?'批量锁定 / 解锁':'批量隐藏 / 显示',()=>{for(const id of changes)a.mutate(action,[id])})}const chosen=roots();if(a.orderTarget&&['front','back','raise','lower'].includes(action)&&!a.orderTarget(action,chosen))return;if(!['lock','hide'].includes(action)&&selectedEntries().some(x=>x.locked)){a.status('所选包含锁定图层，请先解锁');return}await commit({group:'分组',ungroup:'解除分组',duplicate:'复制图层',delete:'删除图层',front:'置于顶层',back:'置于底层',lock:'切换锁定',hide:'切换显示',raise:'上移一层',lower:'下移一层'}[action]||action,()=>{const next=a.mutate(action,chosen);if(next)select(next)});}catch(e){a.status(e.message)}}
  bar.addEventListener('click',e=>{const action=e.target.closest('[data-action]')?.dataset.action;if(action)run(action)});const snapInput=bar.querySelector('#studio-snap'),snapControl=document.createElement('button');snapControl.type='button';snapControl.id='studio-snap-toggle';snapControl.className='toolbar-snap workspace-icon-button';snapControl.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5 3v9a7 7 0 0 0 14 0V3h-5v9a2 2 0 0 1-4 0V3zM5 7h5m4 0h5"/></svg><span>吸附</span>';snapInput.closest('label').remove();try{snapEnabled=localStorage.getItem('shijie.snap-enabled')!=='false'}catch{}function syncSnap(){snapControl.setAttribute('aria-pressed',String(snapEnabled));snapControl.title=(snapEnabled?'吸附已开启，点击关闭':'吸附已关闭，点击开启')+'；Alt 临时关闭'}syncSnap();snapControl.onclick=()=>{snapEnabled=!snapEnabled;if(!snapEnabled)clearGuides();syncSnap();try{localStorage.setItem('shijie.snap-enabled',String(snapEnabled))}catch{}};const hand=document.querySelector('[data-tool="hand"],#hand-tool');if(hand)hand.after(snapControl);
  for(const [key,action] of Object.entries(a.buttons||{})){const b=document.getElementById(key);b?.addEventListener('click',e=>{if(ids.size){e.preventDefault();e.stopImmediatePropagation();run(action)}},true)}
  document.addEventListener('keydown',e=>{if(window.ShijieStudio.nativeTextTarget(e.target,window.getSelection?.()))return;if(e.target.closest('.web-live-preview'))return;if(e.target.closest('[role=separator]'))return;if(e.target.closest('#original-annotations,#original-annotation-overlay,#canvas-comparison-root,#interaction-project'))return;if(imageEditing){if(!e.target.closest('input,textarea,select,[contenteditable=true],button,summary,a[href],[role=button]')&&e.key!=='Tab'&&e.code!=='Space'){e.stopImmediatePropagation();e.preventDefault()}return}if(document.querySelector('dialog[open]')||(e.target.closest('input,textarea,select')||e.target.isContentEditable))return;const mod=e.ctrlKey||e.metaKey,k=e.key.toLowerCase();let action;if(e.key==='Escape'){setRegionMode(false);closeMenu();if(gesture)endGesture(true);else select([]);return}if(busy())return;if(mod&&e.altKey&&k==='a'){e.preventDefault();e.stopImmediatePropagation();select(window.ShijieStudio.panelIds(entries()));return}if(mod&&k==='g')action=e.shiftKey?'ungroup':'group';else if(mod&&k==='c')action='copy';else if(mod&&!e.altKey&&k==='j')action='duplicate';else if(e.key==='Delete'||e.key==='Backspace')action='delete';if(action&&ids.size){e.preventDefault();e.stopImmediatePropagation();run(action)}else if(e.key.startsWith('Arrow')&&ids.size){e.preventDefault();e.stopImmediatePropagation();if(selectedEntries().some(x=>x.locked))return;const b=box(),step=e.shiftKey?10:1,target={...b,x:b.x+(e.key==='ArrowLeft'?-step:e.key==='ArrowRight'?step:0),y:b.y+(e.key==='ArrowUp'?-step:e.key==='ArrowDown'?step:0)},before=B.clone(a.get());commit('键盘移动',()=>a.preview(roots(),before,b,target))}},true);
  document.addEventListener('paste',e=>{if(e.target.closest('#free-assistant'))return;if(e.target.closest('#original-annotation-overlay')){e.preventDefault();e.stopImmediatePropagation();return}if(imageEditing&&!e.target.closest('input,textarea,[contenteditable=true]')){e.preventDefault();e.stopImmediatePropagation();return}if(e.target.closest('input,textarea,[contenteditable=true]')||[...(e.clipboardData?.files||[])].some(f=>f.type.startsWith('image/'))||document.querySelector('dialog[open]'))return;if(clipboard){e.preventDefault();e.stopImmediatePropagation();run('paste')}},true);
  window.addEventListener('resize',overlay);document.addEventListener('scroll',overlay,true);new ResizeObserver(overlay).observe(viewport);
  function setImageEditing(value){imageEditing=!!value;setRegionMode(false);closeMenu();for(const el of document.querySelectorAll('.app-header,.layer-bottom,#layer-list,.studio-bar,.document-actions,.history-tools'))el.inert=imageEditing;if(imageEditing&&a.kind==='image'&&typeof setTool==='function')setTool('select');overlay()}
- const api={setImageEditing,isImageEditing:()=>imageEditing,sync,scheduleRecovery:save,confirmDiscard,setInitial,select,ids,roots,run,overlay,saveProject,saveCheckpoint,isBusy:busy,flush:async(options={})=>{clearTimeout(saveTimer);if(options.leaving===true){await saveBeforeLeaving();return reloadRecovery?.flush()}return saveCheckpoint('离开工程')},adapter:a};
- const requested=new URLSearchParams(location.search).get('project');api.ready=restoreTabProject(requested);window.addEventListener('pagehide',()=>{clearTimeout(saveTimer);rememberTabProject(a.get());reloadRecovery?.flush().catch(()=>{});});document.addEventListener('visibilitychange',()=>{if(document.hidden)reloadRecovery?.flush().catch(()=>{})});window.addEventListener('beforeunload',e=>{reloadRecovery?.flush().catch(()=>{});if(a.get()&&B.library.isDirty(a.get())&&(!reloadRecovery||reloadRecovery.pending())){e.preventDefault();e.returnValue=''}});sync(false);return api;
+ const api={setImageEditing,isImageEditing:()=>imageEditing,sync,scheduleRecovery:save,confirmDiscard,setInitial,select,ids,roots,run,overlay,saveProject,saveCheckpoint,isBusy:busy,flush:async(options={})=>{
+  if(!options.leaving){save();return}
+  if(!await confirmDiscard())throw Error('已保留当前工程');
+  if(options.navigating){navigatingFrom=a.get();setTimeout(()=>{navigatingFrom=null},1500)}
+ },adapter:a};
+ const requested=new URLSearchParams(location.search).get('project');api.ready=restoreTabProject(requested);window.addEventListener('beforeunload',e=>{const doc=a.get();if(doc&&doc!==navigatingFrom&&B.library.isDirty(doc)){e.preventDefault();e.returnValue=''}});sync(false);return api;
 }};

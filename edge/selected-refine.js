@@ -86,7 +86,7 @@
   if(busy||active)return false;if(!chosen.ids.length||typeof ShijieSmartSplit.refineSelected!=='function'||typeof window.ShijieRefinementVersions?.archiveChanges!=='function')return false;
   const label=chosen.region?'检查并修正框选区域':'检查并修正选中项',scope=chosen.region?'区域':'所选';
   const transaction={id:++task,before:clone(scene),roots:chosen.roots,ids:chosen.ids,region:chosen.region,past:undo.slice(),future:redo.slice(),returned:null};active=transaction;refineBefore=transaction.before;
-  setBusy(true);startSplitClock('selected');sync();
+  setBusy(true);if(!window.ShijieFreeAssistant?.isBusy?.())startSplitClock('selected');sync();
   try{
    // Save the intact starting point before any model request can be submitted.
    await durable();if(active!==transaction||task!==transaction.id)return;
@@ -108,21 +108,21 @@
    if(!newSession||newSession===oldSession){delete next._sessionId;delete next.delivery}
    S.validate(next);
    if(options.preview){
-    const before=clone(transaction.before),candidate=clone(next),roots=selectedRecord.entityChanges?.length?selectedRecord.resultSelectedIds:transaction.roots;
+    stopSplitClock('completed');const before=clone(scene),candidate=clone(next),roots=selectedRecord.entityChanges?.length?selectedRecord.resultSelectedIds:transaction.roots;
     releaseOther(result,before);delete candidate._sessionId;delete candidate.delivery;
-    stopSplitClock();feedback('preview',changedPixels?'所选修正候选已生成，尚未应用，请在右侧确认。':'本次检查没有可应用修改，原工程保持。');
+    window.ShijieLiveProgress?.preserveHistory(scene,candidate);feedback('preview',changedPixels?'所选修正候选已生成，尚未应用，请在右侧确认。':'本次检查没有可应用修改，原工程保持。');
     return {before,candidate,roots,record:clone(selectedRecord),hasChanges:!!changedPixels};
    }
    scene=clone(transaction.before);checkpoint(label);scene={...next,_studioStep:{label,time:Date.now()}};refresh();
    window.studio.select(selectedRecord.entityChanges?.length?selectedRecord.resultSelectedIds:transaction.roots,true);await durable();if(active!==transaction||task!==transaction.id)return;
-   ShijieSmartSplit.releaseSession(transaction.before);stopSplitClock();
+   ShijieSmartSplit.releaseSession(transaction.before);stopSplitClock('completed');
    feedback(completed(selectedRecord)?'success':'review',completed(selectedRecord)?scope+'图层检查并修正完成，其他图层保持。':scope+'图层处理完成，仍有项目需要校对。');return true;
   }catch(e){
    releaseOther(transaction.returned,transaction.before);
    if(active===transaction&&task===transaction.id){
     if(!equal(scene,transaction.before))scene=clone(transaction.before);undo=transaction.past;redo=transaction.future;selected=null;refresh();window.studio.select(transaction.roots,true);
     let saved=true;try{await durable()}catch(_){saved=false}
-    stopSplitClock();feedback(e.name==='AbortError'?'cancelled':'failure',(e.name==='AbortError'?scope+'修正已取消。':scope+'修正未完成：'+e.message+'。')+'完整工程已保留。'+(saved?'':'恢复保存失败，请下载工程文件。'));
+    stopSplitClock(e.name==='AbortError'?'cancelled':'failed');feedback(e.name==='AbortError'?'cancelled':'failure',(e.name==='AbortError'?scope+'修正已取消。':scope+'修正未完成：'+e.message+'。')+'完整工程已保留。'+(saved?'':'恢复保存失败，请下载工程文件。'));
    }
    if(options.preview)throw e;
    return false;
@@ -130,11 +130,11 @@
  }
  async function cancel(){
   const transaction=active;if(!transaction||task!==transaction.id)return;
-  transaction.cancelling=true;const scope=transaction.region?'区域':'所选',id=++task;stopSplitClock();$('cancel').disabled=true;status('正在取消'+scope+'修正并保存工程…');
+  transaction.cancelling=true;const scope=transaction.region?'区域':'所选',id=++task;$('cancel').disabled=true;status('正在取消'+scope+'修正并保存工程…');
   try{await ShijieSmartSplit.cancel()}catch(_){}
   if(task!==id||active!==transaction)return;
   releaseOther(transaction.returned,transaction.before);
-  scene=clone(transaction.before);undo=transaction.past;redo=transaction.future;selected=null;refresh();window.studio.select(transaction.roots,true);
+  scene=clone(transaction.before);stopSplitClock('cancelled');undo=transaction.past;redo=transaction.future;selected=null;refresh();window.studio.select(transaction.roots,true);
   let saved=true;try{await durable()}catch(_){saved=false}
   if(task!==id||active!==transaction)return;
   active=null;refineBefore=null;setBusy(false);window.studio.sync(false);sync();
@@ -150,9 +150,10 @@
   try{result=await ShijieSmartSplit.refineSelected(clone(owner),chosen.ids,(v,m)=>{if(task===id)status(m)},undefined,{action:'discuss',messages});if(task!==id||scene!==owner)throw Error('工程已切换，对话结果未应用');status('助手已回复，工程未修改');return clone(result.recognition?.selectedDialogue)}
   finally{if(result)releaseOther(result,owner);if(task===id){setBusy(false);window.studio.sync(false);sync()}}
  }
+ function previewContent(doc){const {_aiTimingHistory,...content}=doc;return content}
  function applyPreview(pending){
-  if(busy||active)throw Error('请等待当前任务结束');if(!pending||!equal(scene,pending.before))throw Error('工程已改变，请重新生成预览');
-  S.validate(pending.candidate);checkpoint('应用对话修正');const meta={};for(const key of ['_assistantChat','_assistantCandidates'])if(Object.hasOwn(scene,key))meta[key]=clone(scene[key]);scene={...clone(pending.candidate),...meta};refresh();window.studio.select(pending.roots,true);changed();status('已应用所选修正，可撤销；请手动保存工程');
+  if(busy||active)throw Error('请等待当前任务结束');if(!scene||!pending?.before||!equal(previewContent(scene),previewContent(pending.before)))throw Error('工程已改变，请重新生成预览');
+  S.validate(pending.candidate);checkpoint('应用对话修正');const meta={};for(const key of ['_assistantChat','_assistantCandidates'])if(Object.hasOwn(scene,key))meta[key]=clone(scene[key]);const next={...clone(pending.candidate),...meta};window.ShijieLiveProgress?.preserveHistory(scene,next);scene=next;refresh();window.studio.select(pending.roots,true);changed();status('已应用所选修正，可撤销；请手动保存工程');
  }
  window.ShijieSelectedRefine={sync,isActive:()=>!!active,runRegion,discuss,selection,requestPreview:(dialogue,ids)=>run(selection(ids),{preview:true,dialogue}),applyPreview};sync();
 })();

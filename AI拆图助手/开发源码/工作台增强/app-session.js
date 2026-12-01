@@ -1,6 +1,7 @@
 /* Only explicit manual project saves persist; working edits stay in RAM. */
 window.ShijieSession=(()=>{
  const session={library:new Map(),drafts:{web:null,image:null,region:null},workspaceColor:'#12151c',writerId:crypto.randomUUID()};
+ session.digest=(algorithm,bytes)=>crypto.subtle.digest(algorithm,bytes);
  session.cleanup=(async()=>{if(globalThis.caches)for(const name of await caches.keys())if(name.startsWith('shijie-temporary-'))await caches.delete(name)})().catch(()=>{});
  function pack(entry){
   const assets={},keys=new Map();

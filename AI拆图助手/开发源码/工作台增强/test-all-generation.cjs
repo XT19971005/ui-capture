@@ -1,4 +1,4 @@
-﻿const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm'),path=require('node:path');
+const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm'),path=require('node:path');
 function api(){const c={window:{},structuredClone};vm.runInNewContext(fs.readFileSync(path.join(__dirname,'free-assistant.js'),'utf8'),c);return c.window.ShijieFreeAssistant;}
 function checkpointHarness(source,scope){const start=source.indexOf(' async function checkpointBeforeRequest('),end=source.indexOf('\n',start+1);assert(start>=0&&end>start);scope.changed=()=>{scope.dirty=true};vm.runInNewContext(source.slice(start,end),scope);}
 
@@ -49,4 +49,22 @@ test('non-image and negative reuse notes do not force reanalysis of a completed 
 
 test('normal stage click rereads reconnected completion and does not generate an already completed category',async()=>{for(const count of [2,3]){const d=regenerationDoc(),returned=structuredClone(d.nodes.slice(0,count));d._generationStages.completed=[];const h=stageClick(d);h.scope.stageSelect.value='image';h.scope.canStart=async()=>{d._generationStages={...structuredClone(d._generationStages),completed:structuredClone(returned)};return true};await h.click();assert.equal(h.calls.execute,count===3?0:1);if(count===2)assert.deepEqual(Array.from(h.calls.requestCompleted,n=>n._generationPlanIndex),[0,1]);else assert.match(h.scope.notice.textContent,/已完成/);}});
 
-test('completed reconnect saves cleared active task and retained terminal history before either no-generation return',async()=>{for(const route of ['stage','whole']){const d=regenerationDoc(),a=api(),source=fs.readFileSync(path.join(__dirname,'free-assistant.js'),'utf8');d._generationStages.completed=[];d._generationStages.pendingJobId='returned-task';const h=stageClick(d),snapshots=[];h.scope.stageSelect.value='image';h.scope.studio.saveCheckpoint=async label=>snapshots.push({label,doc:structuredClone(d)});h.scope.canStart=async()=>{d._generationStages.completed=structuredClone(d.nodes);d._generationStages.terminalStatus='completed';a.assertNoPendingGeneration(d);return true};if(route==='stage')await h.click();else{await h.scope.canStart();h.scope.schedule=d._generationStages;h.scope.plan=d._generationStages.plan;const start=source.indexOf('   if(schedule&&!schedule._imageRegeneration&&deliveredPlanComplete('),end=source.indexOf('\n',start);assert(start>=0);vm.runInNewContext('this.whole=async()=>{'+source.slice(start,end)+'};',h.scope);await h.scope.whole()}assert.equal(h.calls.execute,0);assert.equal(snapshots.length,1);assert.equal(snapshots[0].label,'原任务已接回并结束');assert.equal(snapshots[0].doc._generationStages.pendingJobId,null);assert.equal(snapshots[0].doc._assistantTaskHistory[0].pendingJobId,'returned-task');assert.equal(snapshots[0].doc._assistantTaskHistory[0].terminalStatus,'completed');}});
+test('completed reconnect saves cleared active task and retained terminal history before either no-generation return',async()=>{for(const route of ['stage','whole']){const d=regenerationDoc(),a=api(),source=fs.readFileSync(path.join(__dirname,'free-assistant.js'),'utf8');d._generationStages.completed=[];d._generationStages.pendingJobId='returned-task';const h=stageClick(d),snapshots=[];h.scope.stageSelect.value='image';h.scope.studio.saveCheckpoint=async label=>snapshots.push({label,doc:structuredClone(d)});h.scope.canStart=async()=>{d._generationStages.completed=structuredClone(d.nodes);d._generationStages.terminalStatus='completed';a.assertNoPendingGeneration(d);return true};if(route==='stage')await h.click();else{await h.scope.canStart();h.scope.schedule=d._generationStages;h.scope.wireLayers=d._generationStages.plan.layers;const start=source.indexOf('   if(schedule&&!schedule._imageRegeneration&&deliveredPlanComplete('),end=source.indexOf('\n',start);assert(start>=0);vm.runInNewContext('this.whole=async()=>{'+source.slice(start,end)+'};',h.scope);await h.scope.whole()}assert.equal(h.calls.execute,0);assert.equal(snapshots.length,1);assert.equal(snapshots[0].label,'原任务已接回并结束');assert.equal(snapshots[0].doc._generationStages.pendingJobId,null);assert.equal(snapshots[0].doc._assistantTaskHistory[0].pendingJobId,'returned-task');assert.equal(snapshots[0].doc._assistantTaskHistory[0].terminalStatus,'completed');}});
+
+test('regenerate panel binds this selection and all never fills from the previous queue',async()=>{
+ const a=api(),d=manyRegenerationDoc(10);
+ a.applyImageRegeneration(d,a.prepareImageRegeneration(d,d._generationStages,[],2));
+ const h=regenerationPanelHarness(d);
+ h.scope.studio.ids=new Set(['old5']);
+ h.selectBatch(0);
+ h.scope.regenerateImages.onclick();
+ const preview=h.scope.regenerationPreview.proposal;
+ assert.deepEqual(Array.from(preview.indices),[5]);
+ assert.equal(preview.remainingGroups.length,9);
+ h.scope.studio.ids=new Set(['old7']);
+ await h.confirm();
+ assert.equal(h.calls.generate,0);
+ h.scope.regenerateImages.onclick();
+ await h.confirm();
+ assert.deepEqual(Array.from(a.regenerationImageIndices(d._generationStages)),[7]);
+});
