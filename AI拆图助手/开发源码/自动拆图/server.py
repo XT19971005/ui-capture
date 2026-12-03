@@ -39,6 +39,97 @@ logging.getLogger('werkzeug').setLevel(logging.ERROR)
 LOCAL_ORIGINS={'http://127.0.0.1:19217','http://localhost:19217'}
 ALLOWED_ORIGINS=LOCAL_ORIGINS|{o.rstrip('/') for o in json.loads(Path(__file__).with_name('native-host.json').read_text('utf-8-sig')).get('allowed_origins',[])}
 
+def workflow_directories():
+    return SAVED_PROJECTS.root.resolve(), (ROOT.parent / '画布文件').resolve()
+
+def workflow_path(directory, legacy, name):
+    current = directory / name
+    previous = legacy / name
+    if not current.exists() and previous.is_file() and previous.resolve().parent == legacy:
+        return previous
+    return current
+
+@app.get('/saved-projects/workflow-library')
+def workflow_library():
+    directory, legacy = workflow_directories()
+    files = sorted({f.name for folder in (directory, legacy) for f in folder.glob('*.workflow.json') if f.is_file() and f.resolve().parent == folder})
+    return jsonify(directory=str(directory), files=files)
+
+@app.get('/saved-projects/workflow-library/<name>')
+def workflow_library_file(name):
+    directory, legacy = workflow_directories()
+    if not name.endswith('.workflow.json') or Path(name).name != name or (directory / name).resolve().parent != directory:
+        return jsonify(error='画布名称无效'), 400
+    path = workflow_path(directory, legacy, name)
+    if request.args.get('document') == '1':
+        if not path.is_file():return jsonify(error='画布文件不存在'), 404
+        with PROJECT_LOCATION_LOCK, path.open('rb') as stream:
+            return jsonify(board=json.load(stream), version=str(os.fstat(stream.fileno()).st_mtime_ns))
+    return send_from_directory(path.parent, name, mimetype='application/json', max_age=0)
+
+@app.put('/saved-projects/workflow-library/<name>')
+def save_workflow_library_file(name):
+    directory, legacy = workflow_directories()
+    path = directory / name
+    if Path(name).name != name or not name.endswith('.workflow.json') or any(c in name for c in '<>:"/\\|?*') or path.resolve().parent != directory:
+        return jsonify(error='画布名称无效'), 400
+    data = request.get_json()
+    board = data.get('board') if isinstance(data, dict) else None
+    if not isinstance(board, dict) or board.get('format') != 'workflow-1' or not isinstance(board.get('nodes'), list):
+        return jsonify(error='画布内容无效'), 400
+    with PROJECT_LOCATION_LOCK:
+        previous = workflow_path(directory, legacy, name)
+        version = str(previous.stat().st_mtime_ns) if previous.exists() else None
+        if 'version' not in data or data['version'] != version:
+            return jsonify(error='磁盘上的同名画布已更新，请重新打开后再保存'), 409
+        directory.mkdir(parents=True, exist_ok=True)
+        tmp = None
+        try:
+            with tempfile.NamedTemporaryFile(dir=directory, delete=False, mode='w', encoding='utf8') as stream:
+                tmp = Path(stream.name)
+                json.dump(board, stream, ensure_ascii=False, separators=(',', ':'))
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(tmp, path)
+            return jsonify(version=str(path.stat().st_mtime_ns))
+        finally:
+            if tmp:tmp.unlink(missing_ok=True)
+
+@app.route('/saved-projects/workflow-library/<name>', methods=['PATCH', 'DELETE'])
+def manage_workflow_library_file(name):
+    folders = tuple(dict.fromkeys(workflow_directories()))
+
+    def valid(filename):
+        return (isinstance(filename, str) and filename.endswith('.workflow.json')
+                and len(filename) > len('.workflow.json')
+                and not any(c in '<>:"/\\|?*' or ord(c) < 32 for c in filename)
+                and all((folder / filename).resolve().parent == folder for folder in folders))
+
+    data = request.get_json(silent=True)
+    if not valid(name) or not isinstance(data, dict):
+        return jsonify(error='画布名称或请求无效'), 400
+    with PROJECT_LOCATION_LOCK:
+        paths = [folder / name for folder in folders if (folder / name).is_file()]
+        if not paths:
+            return jsonify(error='画布文件不存在'), 404
+        if len(paths) > 1:
+            return jsonify(error='两个工程目录有同名画布，请先在文件管理器中处理重名'), 409
+        source = paths[0]
+        if data.get('version') != str(source.stat().st_mtime_ns):
+            return jsonify(error='画布已更新，请重新打开后再试'), 409
+        if request.method == 'DELETE':
+            source.unlink()
+            return jsonify(ok=True)
+        target = data.get('name')
+        if not valid(target):
+            return jsonify(error='新画布名称无效'), 400
+        if any((folder / target).exists() for folder in folders):
+            return jsonify(error='已有同名画布'), 409
+        destination = source.parent / target
+        source.rename(destination)
+        return jsonify(version=str(destination.stat().st_mtime_ns))
+
+
 @app.errorhandler(413)
 def payload_too_large(error):return jsonify(error='工程传输数据超过容量限制，原工程已保留。请保存工程后重试；不会自动重新拆分或压缩图片。'),413
 
@@ -67,7 +158,7 @@ def cors(response):
         response.headers['Access-Control-Allow-Origin']=origin
         response.headers['Vary']='Origin'
         response.headers['Access-Control-Allow-Headers']='Content-Type, X-Shijie-Token'
-        response.headers['Access-Control-Allow-Methods']='GET, POST, PUT, DELETE, OPTIONS'
+        response.headers['Access-Control-Allow-Methods']='GET, POST, PUT, PATCH, DELETE, OPTIONS'
         response.headers['Access-Control-Allow-Private-Network']='true'
     response.headers['Cache-Control']='no-store'
     response.headers['X-Content-Type-Options']='nosniff'
