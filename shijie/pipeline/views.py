@@ -239,9 +239,14 @@ def engine(request, route):
                 return JsonResponse({'projects': store.list(), 'directory': directory})
             ident = route.removeprefix('saved-projects/')
             if method == 'GET':
-                return JsonResponse({'project': store.get(ident, wire=True), 'directory': directory})
+                project = store.get(ident, wire=True)
+                project['job']['reuseProjectImages'] = True
+                return JsonResponse({'project': project, 'directory': directory})
             if method in ('PUT', 'DELETE'):
-                value = body(request)
+                if request.content_type != 'application/json':
+                    raise ValueError('请使用 JSON 请求')
+                packed = json.loads(request.body, parse_constant=lambda x: (_ for _ in ()).throw(ValueError('无效数值')))
+                value, reused_bytes = store.decode_save_request(ident, packed)
                 expected_directory = value.pop('_expectedDirectory', None)
                 if expected_directory not in (None, directory):
                     raise ProjectConflict('当前账号或工作区已变化，请重新打开页面')
@@ -251,8 +256,10 @@ def engine(request, route):
                 if method == 'DELETE':
                     store.delete(ident, expected)
                     return JsonResponse({'deleted': True})
-                check_space(root, len(request.body))
-                return JsonResponse({'project': store.save(ident, value, expected), 'directory': directory})
+                check_space(root, len(request.body) + reused_bytes)
+                meta = store.save(ident, value, expected)
+                meta['reuseProjectImages'] = True
+                return JsonResponse({'project': meta, 'directory': directory})
     if route == 'projects' and method == 'GET':
         return JsonResponse({'items': []})
     if route in ('jobs', 'assistant/jobs', 'assistant/split') and method == 'POST':

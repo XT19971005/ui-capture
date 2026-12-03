@@ -14,7 +14,7 @@
    let index=indexes.get(value);if(index!==undefined)return index;
    if(value.length>LIMITS.imageBytes)fail('单张工程图片超过36MB限制。');const bytes=utf8(value);if(bytes>LIMITS.imageBytes)fail('单张工程图片超过36MB限制。');
    if(images.length>=LIMITS.imageCount)fail('工程独立图片数量超过4096限制。');unique+=bytes;if(unique>LIMITS.uniqueImageBytes)fail('工程独立图片数据超过256MiB容量限制。');
-   index=images.length;images.push(value);indexes.set(value,index);sizes.push(jsonBytes(value));return index;
+   index=images.length;images.push(value);indexes.set(value,index);sizes.push(/["\\\u0000-\u001f\u007f-\uffff]/.test(value)?jsonBytes(value):value.length+2);return index;
   }
   if(table!==null){if(!Array.isArray(table)||table.length>LIMITS.imageCount)fail('工程图片表格式无效。');for(const value of table){if(indexes.has(value))fail('工程图片表包含重复图片。');register(value)}}
   function reference(index,key){if(!IMAGE_KEYS.has(key)||!Number.isSafeInteger(index)||index<0||index>=(table===null?images.length:table.length))fail('工程图片引用无效。');used.add(index);metadata+=jsonBytes({$image:index});logical+=sizes[index];budgets();return table===null?{$image:index}:images[index]}

@@ -60,9 +60,10 @@ window.StudioBase=(()=>{
   hidden.delete(entry.id);memory.set(entry.id,entry);return entry;
  }
  const unknownOrigins=new Set();
- async function saveCurrentSnapshot(entry,directory,version){
+ async function saveCurrentSnapshot(entry,directory,version,previous){
   // A stale snapshot must never adopt another writer's version and overwrite it.
-  return ShijieSmartSplit.saveProject({...entry,_expectedDirectory:directory,_expectedVersion:version});
+  const baseDoc=previous?.persistedVersion===version&&previous?.reuseProjectImages===true?previous.doc:null;
+  return ShijieSmartSplit.saveProject({...entry,_expectedDirectory:directory,_expectedVersion:version},baseDoc);
  }
 
  async function prepareSaveCover(entry,kind,options,previous){

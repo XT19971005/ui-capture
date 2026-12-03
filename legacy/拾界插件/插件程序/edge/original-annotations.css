@@ -137,3 +137,8 @@ body.original-mark-active #viewport.panning,body.original-mark-active #viewport.
 #original-annotation-overlay[data-mark-tool=pen],#original-annotation-overlay[data-mark-tool=rect],#original-annotation-overlay[data-mark-tool=ellipse]{cursor:crosshair}
 #original-annotation-overlay[data-mark-tool=lasso]{cursor:cell}
 #original-annotation-overlay[data-mark-tool=pan]{cursor:grab}
+
+#annotation-clear-confirm:not([hidden]){display:flex;align-items:center;flex-wrap:wrap;gap:6px;padding:8px 0;border-bottom:1px solid #343746}
+#annotation-clear-question{flex:1;white-space:nowrap;font-size:12px}
+#annotation-clear-confirm button{padding:4px 8px;font-size:12px}
+#annotation-clear-confirm [data-confirm-clear]{border-color:#78505e;background:#45303b;color:#ffd6df}

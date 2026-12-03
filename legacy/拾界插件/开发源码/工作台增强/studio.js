@@ -249,7 +249,7 @@ window.ShijieStudio={
    try{clearTimeout(saveTimer);if(B.library.requiresManualExport){if(p.kind!==a.kind)throw Error('请先导出此工程，再切换到对应编辑模式并导入工程文件。');if(owned&&!await confirmDiscard())return}else await saveCheckpoint('切换工程');await a.flush?.();if(a.get()!==owned||controller.signal.aborted)return;if(owned&&B.library.isDirty(owned))throw Error('当前工程有新的未保存修改，请保存后重试');
     await new Promise(resolve=>requestAnimationFrame(()=>setTimeout(resolve,0)));
     const latest=await B.library.get(p.id);if(a.get()!==owned||controller.signal.aborted)return;if(owned&&B.library.isDirty(owned))throw Error('当前工程有新的未保存修改，请保存后重试');
-    if(!latest)throw Error('工程不存在，请刷新目录列表');d.close();if(p.kind===a.kind){select([]);await a.load(latest.doc);sync()}else navigateConfirmed((p.kind==='web'?'export.html':'image-editor.html')+'?project='+encodeURIComponent(p.id))
+    if(!latest)throw Error('工程不存在，请刷新目录列表');d.close();if(p.kind===a.kind){select([]);await a.load(latest.doc,{takeOwnership:true});sync()}else navigateConfirmed((p.kind==='web'?'export.html':'image-editor.html')+'?project='+encodeURIComponent(p.id))
    }catch(e){a.status(e.message);directoryStatus.textContent=e.message;directoryStatus.classList.add('error')}
    finally{openingProject=false;if(button)button.disabled=false}
   }

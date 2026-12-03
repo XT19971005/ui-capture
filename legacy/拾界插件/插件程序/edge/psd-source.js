@@ -184,6 +184,12 @@ export async function renderCapture(data,onProgress=()=>{}){
     if(n.type!=='group'&&!n.children?.length&&children.length===1&&!n.displayMask){const only=children[0];Object.assign(only,state);only.opacity=(only.opacity??1)*clamp(n.opacity??1,0,1);if(n.layerStyle){const fx=nativeEffects(n.layerStyle);if(n.type==='text'&&fx.gradientOverlay)fitGradientEffects({...only,effects:fx},n);only.effects={...(only.effects||{}),...fx};only.blendMode=normalizeStyle(n.layerStyle).blendMode;only._bounds=n;}return only;}
     return {name:String(n.name||'图层组').slice(0,120),children:children,...state,opacity:clamp(n.opacity??1,0,1),blendMode:normalizeStyle(n.layerStyle)?.blendMode||'normal',opened:false,...(n.layerStyle?{effects:nativeEffects(n.layerStyle)}:{}),...(n.displayMask?{mask:nativeMask(n.displayMask,width,height,(w,h)=>canvas(w,h),Path2D),_displayMask:n.displayMask}:{}),_bounds:n.type==='group'?null:n};
   }
+  if(window.ShijieService?.loadTextFonts){
+    const textLayers=[];
+    function collect(node){if(node.type==='text')textLayers.push(node);for(const child of node.children||[])collect(child)}
+    collect(data.root);
+    await ShijieService.loadTextFonts(textLayers);
+  }
   const tree=await visit(data.root,[]),composite=canvas(width,height),ctx=composite.getContext('2d');
   let pageBackground;
   if(data.background?.a>0){const c=canvas(width,height),cctx=c.getContext('2d');cctx.fillStyle=rgba({...data.background,a:1});cctx.fillRect(0,0,width,height);pageBackground=shape({name:'页面背景',left:0,top:0,canvas:c},data.background,[roundedPath({x:0,y:0,width,height})]);ctx.save();ctx.globalAlpha=data.background.a;ctx.drawImage(c,0,0);ctx.restore();}

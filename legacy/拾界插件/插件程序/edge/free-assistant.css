@@ -124,9 +124,6 @@ body.assistant-docked #free-assistant .free-assistant-resizer{display:none}
  body.free-assistant-open>.app-header.single-module{width:100%!important}
  body.free-assistant-open #free-assistant{top:var(--assistant-header-height,64px)}
 }
-#layer-review-detail{margin:6px 10px;line-height:1.45;overflow-wrap:anywhere}
-#layer-review-detail strong,#layer-review-detail small{display:block}
-#layer-review-detail small{color:var(--muted,#b6afbd)}
 
 .review-header-more{display:none}
 @media (max-width:1180px){

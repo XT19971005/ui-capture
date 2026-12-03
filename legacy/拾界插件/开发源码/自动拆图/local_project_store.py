@@ -152,6 +152,25 @@ class LocalProjectStore:
    packed=json.loads(raw);record=decode_job(packed)
    if record.get('id')!=ident:raise ValueError('本地工程内容不匹配')
    return packed if wire else record
+ def decode_save_request(self,ident,packed):
+  if not isinstance(packed,dict) or 'baseProjectVersion' not in packed:
+   return decode_job(packed),0
+  version=packed.pop('baseProjectVersion')
+  job=packed.get('job');images=packed.get('images')
+  if not isinstance(version,str) or not version or not isinstance(job,dict) or job.get('id')!=ident or job.get('_expectedVersion')!=version or not isinstance(images,list) or len(images)>MAX_IMAGES:
+   raise ValueError('工程增量保存参数无效')
+  prior=self.get(ident)
+  if prior.get('persistedVersion')!=version:raise ProjectConflict('工程版本已改变，请重新打开后保存')
+  doc=prior['doc'];nodes=doc.get('nodes',[])
+  slots=[doc.get('source'),doc.get('originalSource')]+[n.get('src') if isinstance(n,dict) else None for n in nodes] if isinstance(nodes,list) else [doc.get('source'),doc.get('originalSource')]
+  reused_bytes=0
+  for i,slot in enumerate(images):
+   if type(slot) is not int:continue
+   if not 0<=slot<len(slots) or not isinstance(slots[slot],str) or not slots[slot].startswith('data:image/'):
+    raise ValueError('工程旧版图片引用无效')
+   images[i]=slots[slot];reused_bytes+=len(images[i])
+   if reused_bytes>MAX_HTTP_BYTES:raise ValueError('工程文件超过容量限制')
+  return decode_job(packed),reused_bytes
  def _check_version(self,path,expected):
   previous=None
   if path.exists():

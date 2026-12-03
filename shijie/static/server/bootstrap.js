@@ -25,6 +25,18 @@
   const exportFonts = new Map();
   let runningSnapshotSource = null;
   const fontFiles = {'Noto Sans CJK SC': 'NotoSansCJKsc', 'Noto Serif CJK SC': 'NotoSerifCJKsc', 'Liberation Sans': 'LiberationSans', 'Liberation Serif': 'LiberationSerif'};
+  async function loadTextFonts(nodes) {
+    if (!document.fonts) return;
+    const faces = new Set();
+    for (const node of nodes) {
+      if (node.type !== 'text') continue;
+      const weight = node.fontWeight || 400;
+      for (const family of (node.fontFamily || '').split(',').map(name => name.trim().replace(/^['"]|['"]$/g, ''))) {
+        if (Object.hasOwn(fontFiles, family)) faces.add(weight + ' 16px "' + family + '"');
+      }
+    }
+    await Promise.all([...faces].map(face => document.fonts.load(face)));
+  }
   async function portableArtwork(markup) {
     // ponytail: serializers put family/weight on each text tag; embed only the used deployed faces.
     const faces = new Map();
@@ -51,21 +63,12 @@
     }));
     return markup.replace(/<svg\b[^>]*>/, opening => opening + '<style>' + rules.join('') + '</style>');
   }
-  window.ShijieService = {headers, request, portableArtwork,
+  window.ShijieService = {headers, request, portableArtwork, loadTextFonts,
     holdPendingDelivery: doc => { const source = typeof doc === 'string' ? doc : doc?.comparisonSource || doc?.source; if (source) runningSnapshotSource = source; },
     // ponytail: hold this snapshot guard until its task is reopened, without
     // background polling. Source equality survives edits; new imports still work.
     isRunningSnapshot: doc => !!runningSnapshotSource && (doc?.comparisonSource || doc?.source) === runningSnapshotSource};
   window.addEventListener('load', async () => {
-    // Load the same regular and bold faces used by Ubuntu before recalculating the workbench.
-    if (document.fonts && window.studio) {
-      try {
-        await Promise.all(Object.keys(fontFiles).flatMap(family => [400, 700].map(weight => document.fonts.load(weight + ' 32px "' + family + '"'))));
-        studio.sync(false);
-      } catch {
-        document.getElementById('status').textContent = '字体加载失败，文字外观可能不同；请刷新后导出。';
-      }
-    }
     const actions = document.querySelector('.header-actions');
     if (actions) {
       const tasks = document.createElement('a');
@@ -75,13 +78,12 @@
       const csrf = document.createElement('input'); csrf.type = 'hidden'; csrf.name = 'csrfmiddlewaretoken'; csrf.value = SHIJIE.csrf;
       const button = document.createElement('button'); button.textContent = '退出登录';
       logout.append(csrf, button); actions.append(logout);
-      try {
-        const me = await request('me');
+      request('me').then(me => {
         if (me.admin) {
           const link = document.createElement('a'); link.href = SHIJIE.prefix + '/users/'; link.textContent = '账号授权'; actions.append(link);
           const shared=document.createElement('a');shared.href=SHIJIE.prefix+'/desktop-service/';shared.textContent='共享服务';actions.append(shared);
         }
-      } catch (e) { document.getElementById('status').textContent = e.message; }
+      }).catch(e => { document.getElementById('status').textContent = e.message; });
     }
     const job = new URLSearchParams(location.search).get('job');
     if (job && window.studio) {

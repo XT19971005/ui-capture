@@ -4,7 +4,7 @@ window.ShijieSmartSplit=(()=>{
  let connection=null,active=null;
  const cancelledRuns=new Set();
  const MIB=1024*1024,IMAGE_KEYS=new Set(['image','original','src','source','originalSource','comparisonSource','bindingSource']);
- function serializeJob(job,imageTableSupported=false){
+ function serializeJob(job,imageTableSupported=false,previous=null){
   const images=[],imageBytes=[],encodedImageBytes=[],indexes=new Map(),stack=new Set();let uniqueBytes=0,encodedUniqueBytes=0,logicalBytes=0,encodedLogicalBytes=0,metadataBytes=0,items=0;
   const utf8Size=value=>/^[\x00-\x7f]*$/.test(value)?value.length:new TextEncoder().encode(value).byteLength;
   const add=size=>{metadataBytes+=size;if(metadataBytes>16*MIB)throw Error('工程文字与结构超过16MiB限制，原工程已保留。')};
@@ -37,6 +37,15 @@ window.ShijieSmartSplit=(()=>{
   }
   const wrapper={wireFormat:'shijie-image-table',wireVersion:1,images,job:packed};
   const wireMetadata=utf8Size(JSON.stringify({...wrapper,images:images.map(()=> '')}));if(wireMetadata+encodedUniqueBytes>276*MIB)throw Error('工程传输数据超过容量限制，原工程已保留；不会压缩或替换图片。');
+  if(previous && job._expectedVersion){
+   const slots=[previous.source,previous.originalSource,...(Array.isArray(previous.nodes)?previous.nodes:[]).map(node=>node?.src)];
+   const known=new Map();
+   slots.forEach((image,index)=>{if(typeof image==='string'&&image.startsWith('data:image/'))known.set(image,index)});
+   if(images.some(image=>known.has(image))){
+    wrapper.baseProjectVersion=job._expectedVersion;
+    wrapper.images=images.map(image=>known.get(image)??image);
+   }
+  }
   return JSON.stringify(wrapper);
  }
  const abortError=()=>new DOMException('已取消','AbortError');
@@ -156,7 +165,7 @@ window.ShijieSmartSplit=(()=>{
  async function savedProjects(){connection=await nativeConnect();return request('/saved-projects')}
  async function setProjectDirectory(directory){if(window.SHIJIE?.sharedCodex){if(!window.ShijieBrowserProjects)throw Error('本地工程模块尚未加载，请刷新页面');return ShijieBrowserProjects.setDirectory(directory)}connection=await nativeConnect();return request('/saved-projects/settings/location',{method:'PUT',body:JSON.stringify({directory})})}
  async function savedProject(id,directory){connection=await nativeConnect();const result=await request('/saved-projects/'+encodeURIComponent(id)+(directory?'?directory='+encodeURIComponent(directory):'')),wire=result.project;if(wire?.wireFormat==='shijie-image-table'&&wire.wireVersion===1)result.project=ShijieProjectCodec.decode({format:'shijie-project',version:1,doc:wire.job,images:wire.images});return result}
- async function saveProject(record){connection=await nativeConnect();return request('/saved-projects/'+encodeURIComponent(record.id),{method:'PUT',body:serializeJob(record,true)})}
+ async function saveProject(record,previous=null){connection=await nativeConnect();return request('/saved-projects/'+encodeURIComponent(record.id),{method:'PUT',body:serializeJob(record,true,previous)})}
  async function archiveBrowserProject(record,directory){connection=await nativeConnect();return request('/saved-projects/archive-browser',{method:'POST',body:serializeJob({...record,_expectedDirectory:directory},true)})}
  async function deleteSavedProject(id,expectedVersion,directory){connection=await nativeConnect();return request('/saved-projects/'+encodeURIComponent(id),{method:'DELETE',body:JSON.stringify({_expectedVersion:expectedVersion,_expectedDirectory:directory})})}
  function renderState(scene){const keys=['id','name','type','x','y','width','height','src','text','fontSize','fontWeight','fontFamily','fontStyle','fitWidth','textSkew','rotation','fill','stroke','strokeWidth','d','radius','opacity','visible','gradient'];const stable=v=>Array.isArray(v)?v.map(stable):v&&typeof v==='object'?Object.fromEntries(Object.keys(v).sort().map(k=>[k,stable(v[k])])):v;return JSON.stringify(stable({width:scene.width,height:scene.height,background:scene.background??null,nodes:scene.nodes.map(n=>Object.fromEntries(keys.filter(k=>n[k]!==undefined).map(k=>[k,n[k]]))),edges:scene.edges||[],groups:scene.groups||[]}))}
