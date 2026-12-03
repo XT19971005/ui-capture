@@ -5,8 +5,21 @@ from design_properties import obj, nullable, STYLE, GRADIENT, COLOR, color, numb
 
 from material_classification import material_icon
 
-RULES = """原画标注分析阶段先确定分层方案，不得等生成PNG后再决定类型。每个对象列明：编号/名称、主体图片/原生文字/矢量、所属分组、完整范围、遮挡补全、前后层序、同款复用、独立子层排除、图层样式和待确认项。普通纯文字必须原生可编辑；纯色图标、标识、简单图形必须完整平滑矢量，保留孔洞及细笔画；艺术字先判断原生文字加样式能否还原，不能一律当图片。复杂材质和完整角色保留透明图片底稿。描边、投影、内阴影、内外发光、颜色叠加、渐变叠加按原图证据作为绑定主体的原生layerStyle，主体填色与外挂效果分开；不烘焙效果，不虚构原图没有的效果，主体材质光照不机械拆碎。容器清除另成层子项并补全；同款仅在形状、颜色、材质、方向、状态一致时复用合格底稿，位置实例独立。模糊文字、字体、隐藏形态和不支持效果必须标明待确认，不猜作合格。先用discuss展示分类、分组及样式方案，等待用户确认再执行；用户已经确认则沿用完整方案，不重复要求确认，不缩成最新一句提到的对象。方案绑定干净原图及标注，不因换图或改标注而串用。生成、保存恢复及PSD导出都沿用类型和原生样式，逐项对照验收；应用、结构通过、导出成功不代表画面合格。"""
+ARTWORK_RULES = ('识别出文案与能用字体还原原字形是两回事。普通标签、价格和数量用原生文字；'
+                 '手绘字形、定制轮廓、变形排版、字标、标志字属于艺术字。'
+                 '例如白字蓝边的 STORE 标题，定制字形和不规则外边要保留。'
+                 '少量平面色块的艺术字归矢量，按整组保留实际色块、外轮廓和孔洞；'
+                 '带复杂纹理、金属光照或立体材质的艺术字用完整透明图片。'
+                 '只有确认实际字形和布局可由现有字体及样式匹配时才用 text，拿不准时标待确认，禁止用相近字体替换艺术字。')
+_ARTWORK_LABEL = re.compile(r'艺术字|手绘字|书法字|字标|标志字|定制字形|\b(?:wordmark|lettering|word\s*art)\b', re.I)
+
+def artwork_label(name):
+ return bool(_ARTWORK_LABEL.search(name) and not re.search(r'非(?:艺术字|字标)|不是(?:艺术字|字标)', name))
+
+RULES = """原画标注分析阶段先确定分层方案，不得等生成PNG后再决定类型。每个对象列明：编号/名称、主体图片/原生文字/矢量、所属分组、完整范围、遮挡补全、前后层序、同款复用、独立子层排除、图层样式和待确认项。普通纯文字必须原生可编辑；纯色图标、标识、简单图形必须完整平滑矢量，保留孔洞及细笔画。复杂材质和完整角色保留透明图片底稿。描边、投影、内阴影、内外发光、颜色叠加、渐变叠加按原图证据作为绑定主体的原生layerStyle，主体填色与外挂效果分开；不烘焙效果，不虚构原图没有的效果，主体材质光照不机械拆碎。容器清除另成层子项并补全；同款仅在形状、颜色、材质、方向、状态一致时复用合格底稿，位置实例独立。模糊文字、字体、隐藏形态和不支持效果必须标明待确认，不猜作合格。先用discuss展示分类、分组及样式方案，等待用户确认再执行；用户已经确认则沿用完整方案，不重复要求确认，不缩成最新一句提到的对象。方案绑定干净原图及标注，不因换图或改标注而串用。生成、保存恢复及PSD导出都沿用类型和原生样式，逐项对照验收；应用、结构通过、导出成功不代表画面合格。"""
+RULES += '\n'+ARTWORK_RULES
 SUPPORTED_FONTS=('Arial','Microsoft YaHei','SimHei','Impact','Arial Narrow','Haettenschweiler','Noto Sans CJK SC','Noto Serif CJK SC','Liberation Sans','Liberation Serif')
+RULES+='\n自动标注中的「整图背景」是一个全幅、不可再细分的背景标注。生成该标注时只提供一张铺满参考图的 image 背景层，assetKind=background，放在最底层；去除当前前景界面并补齐其遮挡。牌桌、场景装饰和被压暗的旧界面合在这个背景里。除非用户明确指定，把背景内容留在背景层，不额外生成背景子层；本次范围没有勾选整图背景时，不补做背景。'
 RULES+='\n文字的fontFamily必须填写受支持且可执行的字体名：'+', '.join(SUPPORTED_FONTS)+'。字体识别不确定写入reviewNote，不能将待确认、未知等占位文字填进fontFamily；无法确定可执行字体时保留该对象待修复，不影响其他对象。'
 RULES+='\n渐变使用倍率scale，100%填写1，允许0.01至10；色标位置填写0至1，不填百分数。简单网格容器用同一编号的矩形底板、边框和细分隔线作为可编辑组件，前后顺序先底板后格线；不要把颜色不同的组件写成一个纯色path。'
 NATIVE=obj({'text':{'type':'string'},'fontFamily':{'type':'string','enum':['',*SUPPORTED_FONTS]},'fontSize':{'type':'number'},'fontWeight':{'type':'number'},'fill':COLOR,'d':{'type':'string'},'radius':{'type':'number'}})
@@ -31,6 +44,7 @@ def native_node(layer,ident):
  if not isinstance(n,dict) or set(n)-set(NATIVE['properties']):raise ValueError('缺少原生文字或矢量参数')
  out={'id':ident,'name':layer['name'],'type':kind,**layer['box'],'fill':color(n.get('fill')),**fields,'review':True,'assetReviewStatus':'NOT_REVIEWED','provenance':'annotation-native-plan'}
  if kind=='text':
+  if artwork_label(layer['name']):raise ValueError('该字形属于艺术字，请按原轮廓准备矢量或完整素材')
   if not isinstance(n.get('text'),str) or not n['text'].strip() or len(n['text'])>12000:raise ValueError('原生文字内容无效')
   if n.get('fontFamily') not in SUPPORTED_FONTS:raise ValueError('原生字体无效或待确认；请为此对象选择受支持字体，其他对象可继续')
   out.update(text=n['text'],fontFamily=n['fontFamily'],fontSize=number(n.get('fontSize'),1,2000,'字号'),fontWeight=number(n.get('fontWeight'),100,1000,'字重'),strokeWidth=0,fontMatchApproximate=True)

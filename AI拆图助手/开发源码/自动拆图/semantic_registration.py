@@ -20,7 +20,7 @@ def fit(analysis,source_box,asset_box,node,generated_size):
  errors=np.linalg.norm(scale*a+offset-b,axis=1);limit=max(3,min(w,h)*.045)
  if not .02<=scale<=20 or float(errors.max())>limit:raise ValueError('对应部位不能通过同一比例对齐，造型或朝向不一致')
  result=copy.deepcopy(node);result.update(x=float(offset[0]),y=float(offset[1]),width=generated_size[0]*scale,height=generated_size[1]*scale,positionReviewRequired=False)
- result['registration']={'method':'source-semantic-landmarks','status':'aligned','confidence':analysis['confidence'],'scale':scale,'errorPixelsMax':round(float(errors.max()),3),'anchors':points,'sourceCrop':source_box,'assetCrop':asset_box,'reason':analysis['reason']}
+ result['registration']={'method':'source-semantic-landmarks','status':'aligned','confidence':analysis['confidence'],'scale':scale,'errorPixelsMax':round(float(errors.max()),3),'anchors':points,'sourceCrop':list(source_box),'assetCrop':list(asset_box),'reason':analysis['reason']}
  return result
 
 def calibrate_semantic(reference,generated,target,node,cancelled=lambda:False,on_status=None,analyze=None):

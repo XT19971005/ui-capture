@@ -2,7 +2,7 @@
 import tempfile, threading, time, uuid
 from pathlib import Path
 from flask import request, jsonify
-from runtime import TEMP
+from runtime import ROOT,TEMP
 from image_wire import decode_job
 from free_assistant import validate_request, plan
 
@@ -68,7 +68,7 @@ def register(app,jobs,lock,pool,project_store=None):
   item=jobs[ident]
   try:
    if item['cancel'].is_set():raise InterruptedError()
-   item.update(status='running',message='正在理解画面与要求…')
+   item.update(status='running',message='正在生成图层…' if split else '正在更新已有方案…' if body.get('revisePlan') else '正在理解画面与要求…')
    def status(message):
     with lock:item['message']=str(message)[:300]
    recovery=None
@@ -80,17 +80,18 @@ def register(app,jobs,lock,pool,project_store=None):
      from assistant_split import generate
      def progress(value,message):
       with lock:item.update(progress=value,message=message)
-     def checkpoint(scene):
+     def checkpoint(scene,final=False):
       try:
        if recovery:recovery.save(scene)
       except Exception as error:
-       raise ValueError('已完成图层的磁盘保存失败；任务已停止，内存中的结果仍可取回') from error
+       # Each snapshot includes all finished layers. Later completions can
+       # persist them together without making another image request.
+       if final:raise ValueError('生成结果仍在本机任务中，磁盘保存失败；请回到原工程接收已有图层') from error
+       status('图层已收到，恢复副本暂未写入；本批继续')
       finally:
        with lock:item.update(partial=scene,partialRevision=item.get('partialRevision',0)+1)
-     result=generate(body,Path(folder),item['cancel'].is_set,progress,on_scene=checkpoint)
-     if recovery:
-      recovery.save(result)
-      result['_generationRecoveryId']=recovery.ident
+     result=generate(body,Path(folder),item['cancel'].is_set,progress,on_scene=checkpoint,download_dir=ROOT.parent/'交付包')
+     if recovery:checkpoint(result,final=True)
     else:
      def reply(text):
       with lock:

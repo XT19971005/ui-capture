@@ -31,20 +31,21 @@ window.ShijieSmartSplit=(()=>{
   // Old workers have an 80MiB HTTP cap and a separate 72MB resume JSON cap.
   // Stay below both without constructing their giant repeated-image body.
   if(!imageTableSupported&&expandedBytes>(job.resume?70000000:80*MIB))throw Error('本机后端尚未加载大工程传输更新。请等待当前任务结束后重新连接或重启后端完成更新；原工程和全部编辑已保留。');
-  if(!imageTableSupported||expandedBytes<=4*MIB){
+  const known=new Map();
+  if(imageTableSupported&&previous&&job._expectedVersion){
+   const slots=[previous.source,previous.originalSource,...(Array.isArray(previous.nodes)?previous.nodes:[]).map(node=>node?.src)];
+   slots.forEach((image,index)=>{if(typeof image==='string'&&image.startsWith('data:image/'))known.set(image,index)});
+  }
+  const reusesImages=images.some(image=>known.has(image));
+  if(!imageTableSupported||expandedBytes<=4*MIB&&!reusesImages){
    function inline(value){if(Array.isArray(value))return value.map(inline);if(value&&typeof value==='object'){if(Object.hasOwn(value,'$image'))return images[value.$image];return Object.fromEntries(Object.entries(value).map(([key,item])=>[key,inline(item)]));}return value}
    return JSON.stringify(inline(packed));
   }
   const wrapper={wireFormat:'shijie-image-table',wireVersion:1,images,job:packed};
   const wireMetadata=utf8Size(JSON.stringify({...wrapper,images:images.map(()=> '')}));if(wireMetadata+encodedUniqueBytes>276*MIB)throw Error('工程传输数据超过容量限制，原工程已保留；不会压缩或替换图片。');
-  if(previous && job._expectedVersion){
-   const slots=[previous.source,previous.originalSource,...(Array.isArray(previous.nodes)?previous.nodes:[]).map(node=>node?.src)];
-   const known=new Map();
-   slots.forEach((image,index)=>{if(typeof image==='string'&&image.startsWith('data:image/'))known.set(image,index)});
-   if(images.some(image=>known.has(image))){
-    wrapper.baseProjectVersion=job._expectedVersion;
-    wrapper.images=images.map(image=>known.get(image)??image);
-   }
+  if(reusesImages){
+   wrapper.baseProjectVersion=job._expectedVersion;
+   wrapper.images=images.map(image=>known.get(image)??image);
   }
   return JSON.stringify(wrapper);
  }

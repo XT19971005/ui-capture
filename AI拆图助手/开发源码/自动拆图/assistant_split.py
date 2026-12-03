@@ -154,7 +154,30 @@ def merge_review_issues(*notes):
    if part and part not in parts:parts.append(part)
  return '；'.join(parts)
 
-def generate(body,home,cancelled,progress,on_scene=None):
+def retain_background(path,index,name,directory):
+ import base64,os,re,tempfile
+ from image_wire import MAX_IMAGE_BYTES
+ raw=path.read_bytes()
+ filename='背景-'+re.sub(r'[\\/:*?"<>|\x00-\x1f]','_',name)[:48]+'-待校对-'+uuid.uuid4().hex[:12]+'.png'
+ receipt={'index':index,'name':filename}
+ if directory is not None:
+  temporary=None
+  try:
+   directory.mkdir(parents=True,exist_ok=True)
+   with tempfile.NamedTemporaryFile(dir=directory,delete=False) as file:
+    temporary=file.name
+    file.write(raw)
+   os.replace(temporary,directory/filename)
+   receipt['savedAs']=filename
+  except OSError:
+   if temporary:
+    from pathlib import Path
+    Path(temporary).unlink(missing_ok=True)
+ if len(raw)*4//3+30<=MAX_IMAGE_BYTES:
+  receipt['src']='data:image/png;base64,'+base64.b64encode(raw).decode('ascii')
+ return receipt if 'savedAs' in receipt or 'src' in receipt else None
+
+def generate(body,home,cancelled,progress,on_scene=None,download_dir=None):
  import threading
  from concurrent.futures import ThreadPoolExecutor,as_completed
  stop=threading.Event();original_cancelled=cancelled;progress_lock=threading.RLock();report=progress
@@ -177,6 +200,7 @@ def generate(body,home,cancelled,progress,on_scene=None):
  from incremental_assets import extract_once
  nodes=copy.deepcopy(body.get('completed',[]));by_index={n['_generationPlanIndex']:n for n in nodes};nodes.sort(key=lambda n:n['_generationPlanIndex']);image_requests=0;vector_warnings=[]
  from resource_reuse import image_links,statistics as reuse_statistics
+ background_downloads={}
  image_refs,image_sources,image_groups=image_links(body['layers'],body.get('annotations'))
  source_hash=hashlib.sha256(body['image'].encode()).hexdigest()
  # Prefer any already-completed same resource, even if its first listed slot is missing.
@@ -195,8 +219,14 @@ def generate(body,home,cancelled,progress,on_scene=None):
    node['_objectLocation']={'box':copy.deepcopy(layer['box']),'sourceHash':source_hash,'width':body['width'],'height':body['height']}
   node['_generationPlanIndex']=index;node['_generationPlanToken']=stamp;by_index[index]=node;nodes[:]=[by_index[i] for i in sorted(by_index)]
  def partial_scene():
-  return {'format':'shijie-scene','version':2,'title':body['title'],'width':body['width'],'height':body['height'],'source':body['image'],'originalSource':body['image'],'comparisonSource':body['image'],'background':None,'nodes':copy.deepcopy(nodes),'groups':phase_groups(body['layers'],nodes),'edges':[],'_partial':True,'_generationStage':{'token':stamp,'imageRequests':image_requests,'reuseStats':reuse_statistics(body['layers'],nodes,body.get('annotations'))},'recognition':{'extractionStatus':'INCOMPLETE','reviewStatus':'NOT_REVIEWED','assistantDirected':True,'requestedLayers':copy.deepcopy(body['layers']),'vectorReviewWarnings':copy.deepcopy(vector_warnings),'pendingLayers':copy.deepcopy([layer for i,layer in enumerate(body['layers']) if i not in by_index]),'timing':{'completedAt':datetime.now(timezone.utc).isoformat(),'elapsedMs':round((time.monotonic()-started)*1000)}}}
+  scene={'format':'shijie-scene','version':2,'title':body['title'],'width':body['width'],'height':body['height'],'source':body['image'],'originalSource':body['image'],'comparisonSource':body['image'],'background':None,'nodes':copy.deepcopy(nodes),'groups':phase_groups(body['layers'],nodes),'edges':[],'_partial':True,'_generationStage':{'token':stamp,'imageRequests':image_requests,'reuseStats':reuse_statistics(body['layers'],nodes,body.get('annotations'))},'recognition':{'extractionStatus':'INCOMPLETE','reviewStatus':'NOT_REVIEWED','assistantDirected':True,'requestedLayers':copy.deepcopy(body['layers']),'vectorReviewWarnings':copy.deepcopy(vector_warnings),'pendingLayers':copy.deepcopy([layer for i,layer in enumerate(body['layers']) if i not in by_index]),'timing':{'completedAt':datetime.now(timezone.utc).isoformat(),'elapsedMs':round((time.monotonic()-started)*1000)}}}
+  attach_downloads(scene)
+  return scene
+ def attach_downloads(scene):
+  with progress_lock:
+   if background_downloads:scene['recognition']['backgroundDownloads']=list(background_downloads.values())
  def create_image(index,ident):
+  if cancelled():raise InterruptedError('已停止本批生成')
   layer=body['layers'][index];b=layer['box']
   def report_object(value,message):progress(value,progress_object_label(layer)+'：'+str(message))
   brief=image_brief(layer)+'；用户明确指定的独立层，仅提取本层对象，其他对象和整图背景必须透明；补全被遮挡的完整形体，保持原图尺寸、位置、朝向与风格。本层仅保留主体材质；清除另成层子项并补全表面。已规划的外挂描边、投影与发光不烘焙进底稿，另挂原生样式。'
@@ -231,24 +261,60 @@ def generate(body,home,cancelled,progress,on_scene=None):
     prompt='仅在第一张画布灰色新增区域向四周扩建（原宽不变时为上下扩建），不拉伸或重排已有内容。原图位于x='+str(offset_x)+',y='+str(offset_y)+'，原尺寸'+str(original.width)+'×'+str(original.height)+'；灰色不是成品。输出完整不透明画布 '+str(int(b['width']))+'×'+str(int(b['height']))+'。用户要求：'+layer['instruction']+'。'+BACKGROUND_PRESERVATION
     if not body.get('outpaint'):
      prompt='一次生成同时完成去掉全部UI、补全遮挡背景及四周扩建。原截图位于x='+str(offset_x)+',y='+str(offset_y)+'，原尺寸'+str(original.width)+'×'+str(original.height)+'；保持未删除场景内容的位置、大小和朝向，新增区域续画自然背景，不粘回含UI原图，不重排。完整不透明目标尺寸 '+str(int(b['width']))+'×'+str(int(b['height']))+'。用户要求：'+layer['instruction']+'。'+BACKGROUND_PRESERVATION
+   from image_provider import settings as image_settings
+   direct_background = image_settings()['provider'] in ('company','tygpt') and not body.get('outpaint') and refs == [source]
+   removal_boxes = [item['box'] for item in body['layers'] if item is not layer]
+   if direct_background:
+    names = '、'.join(item['name'] for item in body['layers'] if item is not layer)
+    import re
+    details = re.sub(r'\d{2,5}\s*[×xX*]\s*\d{2,5}', '原图比例', layer['instruction'])
+    if names and not body.get('backgroundOnly'):
+     # The model gets one flattened source and one edit, without a second set
+     # of generation instructions from the planner. Keep its positive scene cues.
+     keep = re.search(r'(?:保留|保有)([^。；;！\n]{2,130}?)(?=，(?:移除|去除|删除|去掉)|[。；;！\n]|$)', details)
+     scenery = keep.group(1).strip('，、 ') if keep else '原有场景及其构图'
+     prompt = '编辑上传的图片，移除'+names+'，只留下'+scenery+'。补上它们遮挡的场景，保持原画风和原位置。'
+    with Image.open(source) as original_image:
+     if original_image.convert('RGBA').getchannel('A').getextrema()==(255,255):
+      base_path=assets/('background-'+str(index))/'source.png'
+      base_path.parent.mkdir(exist_ok=True)
+      original_image.convert('RGB').save(base_path)
+      refs=[base_path]
+   prompt += f"。输出完整画布 {b['width']}×{b['height']}，严格保持该宽高比例和原构图，不裁切、不拉伸。"
+   if body.get('backgroundOnly'):
+    prompt += '用户要求删除的对象必须全部清除，包括截图中被面板遮住而只露出一部分的游戏前景对象；不要把这些对象当成背景纹理保留。只按用户的删除与保留清单补全场景。'
    record=CLIENT.generate(prompt,refs,target,transparent=False,cancelled=cancelled,on_status=lambda m:report_object(0,m))
    if cancelled():raise InterruptedError('已停止背景提取')
    if not isinstance(record,dict) or not record.get('actualImageGeneration'):raise ValueError('背景未完成实际生成')
    with Image.open(target) as output:
     if max(output.size)>6000 or output.width*output.height>36000000:raise ValueError('生成背景超过安全解码尺寸')
-    mismatch=abs(output.width/output.height-b['width']/b['height'])/(b['width']/b['height'])>.001
     rgba=output.convert('RGBA')
-    if rgba.getchannel('A').getextrema()[0]!=255:raise ValueError('完整背景出现透明区域，未应用；没有自动重试')
-    if extent and mismatch:raise ValueError('返回画幅不符，无法对齐画外补全和原图窗口；没有裁切、拉伸或自动重试')
-    # Outpaint normalizes newly generated margins only: original center is restored byte-for-byte below.
+    if output.format=='PNG':
+     download=retain_background(target,index,layer['name'],download_dir)
+     if download:
+      with progress_lock:background_downloads[index]=download
+    mismatch=abs(rgba.width/rgba.height-b['width']/b['height'])/(b['width']/b['height'])>.0015
+    translucent=rgba.getchannel('A').getextrema()[0]!=255
+    if extent and mismatch:
+     from PIL import ImageOps
+     frame_size=(int(b['width']),int(b['height']))
+     fitted=ImageOps.contain(rgba,frame_size,Image.Resampling.LANCZOS)
+     rgba=Image.new('RGBA',frame_size)
+     rgba.paste(fitted,((rgba.width-fitted.width)//2,(rgba.height-fitted.height)//2))
+     mismatch=False
+    if direct_background and removal_boxes and not body.get('backgroundOnly') and (b['x'],b['y'],b['width'],b['height'])==(0,0,body['width'],body['height']):
+     from background_canvas import registered_fill
+     with Image.open(source) as source_image:
+      rgba,patched=registered_fill(source_image.convert('RGBA'),rgba,removal_boxes)
+     if patched:
+      record['postprocessing']='isotropic-background-patches'
+      mismatch=False
     if not mismatch and rgba.size!=(b['width'],b['height']):rgba=rgba.resize((int(b['width']),int(b['height'])),Image.Resampling.LANCZOS)
     if body.get('outpaint') and not mismatch:rgba.paste(original,(offset_x,offset_y))
-    candidate={'id':ident,'type':'image','name':layer['name'],**b,'src':png(rgba),'assetKind':'background','provenance':'aimake-image-generation' if record.get('provider')=='aimake' else 'codex-image-generation','generationRecord':{k:record[k] for k in ('actualImageGeneration','transparent','provider','model','genId','postprocessing') if k in record},'review':True,'assetReviewStatus':'NOT_REVIEWED'}
+    candidate={'id':ident,'type':'image','name':layer['name'],**b,'src':png(rgba),'assetKind':'background','provenance':{'company':'tygpt','aimake':'aimake'}.get(record.get('provider'),'codex')+'-image-generation','generationRecord':{k:record[k] for k in ('actualImageGeneration','transparent','provider','model','genId','postprocessing') if k in record},'review':True,'assetReviewStatus':'NOT_REVIEWED'}
+    if translucent:candidate.update(assetReviewStatus='NEEDS_REVIEW',reviewIssue='背景包含透明区域。')
     if extent:
-     background_extent.inspect_margins(rgba,extent)
-     aligned=background_extent.register(original,rgba,extent)
-     if not aligned and output.size==original.size:raise ValueError('返回图仍为原图尺寸，缺少画外内容与原窗口配准证据，未采用；没有自动重试')
-     candidate.update(backgroundExtent=extent,boundaryReviewRequired=True,positionReviewRequired=not aligned,assetReviewStatus='NEEDS_REVIEW',reviewIssue='请对照原图检查每个保留物件在画外的轮廓是否完整。'+('' if aligned else '原图位置尚待人工校对。'))
+     candidate.update(backgroundExtent=extent,boundaryReviewRequired=True,positionReviewRequired=True,assetReviewStatus='NEEDS_REVIEW',reviewIssue='请对照原图确认背景的位置和画外内容。')
     if mismatch:
      scale=min(b['width']/rgba.width,b['height']/rgba.height);width=rgba.width*scale;height=rgba.height*scale
      candidate.update(x=b['x']+(b['width']-width)/2,y=b['y']+(b['height']-height)/2,width=width,height=height,positionReviewRequired=True,boundaryReviewRequired=True,assetReviewStatus='NEEDS_REVIEW',reviewIssue='背景返回画幅与目标不同，已完整保留原比例和生成像素，未拉伸或裁切；需校对后再作为完整底稿。'+('上下扩建原中间区域尚未回贴，原始图保留供对照。' if body.get('outpaint') else ''))
@@ -291,7 +357,7 @@ def generate(body,home,cancelled,progress,on_scene=None):
   # Inspect all requested source paths before publishing any multi-colour object.
   # A body without its failed eye/mark must not appear as a finished object.
   from source_vector import reconstruct,SourceVectorError
-  from annotation_plan import native_node
+  from annotation_plan import artwork_label,native_node
   from PIL import Image
   prepared_native={};native_errors={}
   from material_classification import material_icon
@@ -311,14 +377,16 @@ def generate(body,home,cancelled,progress,on_scene=None):
     if cancelled():raise InterruptedError('已停止指定拆层')
     if image_indices is not None or index in native_errors or index in by_index or layer.get('layerType')!='path' or layer.get('reuseOf') is not None or body.get('stage','all') not in ('all','vector'):continue
     progress(0,'正在按原图检查矢量轮廓：'+layer['name'])
-    companions=[];component=False;b=layer['box']
+    companions=[];underlay=[];component=bool(layer.get('group') and artwork_label(layer['group']) and ' · 色块 ' in layer['name']);b=layer['box']
     for other_index,part in enumerate(body['layers']):
      q=part['box']
      if not layer.get('group') or part.get('group')!=layer['group'] or part.get('layerType') not in ('path','rect','ellipse') or part.get('reuseOf') is not None or other_index==index:continue
+     if component and other_index>index and q==b and ' · 色块 ' in part['name']:
+      underlay.append(part);continue
      overlap=max(0,min(b['x']+b['width'],q['x']+q['width'])-max(b['x'],q['x']))*max(0,min(b['y']+b['height'],q['y']+q['height'])-max(b['y'],q['y']))
      if other_index>index and q['width']*q['height']<b['width']*b['height']*.25 and overlap/max(1,q['width']*q['height'])>.5:companions.append(part)
      if other_index<index and b['width']*b['height']<q['width']*q['height']*.25 and overlap/max(1,b['width']*b['height'])>.5:component=True
-    try:prepared_native[index]=reconstruct(original,layer,native_node(layer,'source-native-'+str(index)),companions,not component)
+    try:prepared_native[index]=reconstruct(original,layer,native_node(layer,'source-native-'+str(index)),companions,not component,**({'underlay':underlay} if underlay else {}))
     except (SourceVectorError,ValueError) as error:native_errors[index]=str(error)
   def linked_parts(a,b):
    if not a.get('group') or a.get('group')!=b.get('group'):return False
@@ -334,14 +402,13 @@ def generate(body,home,cancelled,progress,on_scene=None):
      native_errors[index]='同一对象的另一色块“'+body['layers'][failed]['name']+'”未通过原图检查，暂不发布残缺对象'
      prepared_native.pop(index,None);changed=True
   vector_warnings[:]=[{'index':i,'name':body['layers'][i]['name'],'reason':reason} for i,reason in sorted(native_errors.items())]
-  from image_provider import settings
   roots=[i for i,l in enumerate(body['layers']) if i not in by_index and (image_indices is None or i in image_indices) and i not in native_errors and phase_kind(l)=='image' and body.get('stage','all') in ('all','image') and image_refs.get(i,l.get('reuseOf')) is None]
   if body.get('imageLimit',0):roots=roots[:body['imageLimit']]
-  if len(roots)>1 and settings()['provider']=='aimake':
-   progress(0,'同时处理本次选择的'+str(len(roots))+'款亿创素材；各自提交、独立回传，同款只制作一次')
-   pool=ThreadPoolExecutor(max_workers=len(roots),thread_name_prefix='aimake-object')
+  if len(roots)>1:
+   progress(0,'正在批量提交 '+str(len(roots))+' 款素材，完成后逐张回传')
+   pool=ThreadPoolExecutor(max_workers=len(roots),thread_name_prefix='split-image')
    for i in roots:
-    if cancelled():raise InterruptedError('已停止提交；已有亿创任务号保留')
+    if cancelled():raise InterruptedError('已停止提交本批素材')
     futures[i]=pool.submit(create_image,i,'assistant-'+uuid.uuid4().hex)
     image_requests+=1
   def selected_indices():
@@ -389,10 +456,10 @@ def generate(body,home,cancelled,progress,on_scene=None):
    except Exception as error:
     reason=str(error)[:240] if isinstance(error,(ValueError,RuntimeError,OSError)) else '本对象处理未完成（'+type(error).__name__+'）；已有结果保留，未自动重新生图'
     vector_warnings.append({'index':index,'name':layer['name'],'reason':reason})
-    progress((index+1)/len(body['layers']),'本项未生成，继续其他对象：'+layer['name'])
+    progress((index+1)/len(body['layers']),('背景已生成，原文件可取回：' if index in background_downloads else '本项未生成，继续其他对象：')+layer['name'])
     if on_scene:on_scene(partial_scene())
  except Exception as error:
-  if nodes:error.partial=partial_scene()
+  if nodes or background_downloads:error.partial=partial_scene()
   raise
  finally:
   if pool:
@@ -400,6 +467,7 @@ def generate(body,home,cancelled,progress,on_scene=None):
  if original_cancelled():raise InterruptedError('已停止指定拆层')
  result={'format':'shijie-scene','version':2,'title':body['title'],'width':body['width'],'height':body['height'],'source':body['image'],'originalSource':body['image'],'comparisonSource':body['image'],'background':None,'nodes':nodes,'groups':phase_groups(body['layers'],nodes),'edges':[],'recognition':{'extractionStatus':'COMPLETED','reviewStatus':'NOT_REVIEWED','assistantDirected':True,'requestedLayers':body['layers']}}
  if vector_warnings:result['recognition'].update(vectorReviewWarnings=vector_warnings,reviewStatus='NEEDS_REVIEW')
+ attach_downloads(result)
  if len(nodes)<len(body['layers']):
   result['_partial']=True;result['recognition'].update(extractionStatus='INCOMPLETE',pendingLayers=copy.deepcopy([layer for i,layer in enumerate(body['layers']) if i not in by_index]))
  result['_generationStage']={'stage':body.get('stage','all'),'completed':len(nodes),'total':len(body['layers']),'imageRequests':image_requests,'reuseStats':reuse_statistics(body['layers'],nodes,body.get('annotations')),'token':stamp}

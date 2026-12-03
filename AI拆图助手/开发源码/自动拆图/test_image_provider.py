@@ -21,7 +21,10 @@ class ImageProviderTests(unittest.TestCase):
   with patch.object(p,'settings',return_value={'provider':'codex','model':'gpt-image-2','keyEncrypted':'secret'}),patch.object(p,'catalog',return_value=[{'id':'gpt-image-2'}]):
    value=p.status();self.assertNotIn('keyEncrypted',value);self.assertTrue(value['configured'])
  def test_unadapted_model_never_saved(self):
-  with self.assertRaises(ValueError):p.save({'provider':'aimake','model':'random-image'})
+  with tempfile.TemporaryDirectory() as folder,patch.object(p,'CONFIG',Path(folder)/'image-provider.json'),patch.object(p,'catalog',return_value=[{'id':'gpt-image-2'}]) as catalog:
+   with self.assertRaisesRegex(ValueError,'未提供该图片模型'):p.save({'provider':'aimake','model':'random-image','key':'test-only'})
+   catalog.assert_called_once_with('test-only')
+   self.assertFalse(p.CONFIG.exists())
  def test_codex_proxy_delegates_without_aimake_network(self):
   with patch.object(p,'settings',return_value={'provider':'codex'}),patch('codex_client.CLIENT.generate',return_value={'ok':True}) as call:
    self.assertEqual(p.CLIENT.generate('test',[],'target'),{'ok':True});self.assertEqual(call.call_count,1)

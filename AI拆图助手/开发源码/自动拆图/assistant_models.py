@@ -48,12 +48,13 @@ def _http_error(code,action):
  raise _TygptError('TYGPT'+action+'失败（HTTP '+str(code)+'）：'+detail+'；未自动重试')
 
 
-def _reasoning_effort(model):
+def _reasoning_effort(model,fast=False):
  supported=model.get('reasoning_efforts')
  if not isinstance(supported,list):return None
  allowed={'none','minimal','low','medium','high','xhigh','max','ultra'}
  efforts=[v for v in supported if isinstance(v,str) and v in allowed]
- return next((v for v in ('medium','low') if v in efforts),efforts[0] if efforts else None)
+ preferred=('low','minimal','none','medium') if fast else ('medium','low')
+ return next((v for v in preferred if v in efforts),efforts[0] if efforts else None)
 
 
 def gateway_models(key=None):
@@ -135,7 +136,7 @@ def _reply_text(data):
  return data['content']
 
 
-def tygpt_analyze(prompt,images,schema,model,cancelled,on_status,on_text=None):
+def tygpt_analyze(prompt,images,schema,model,cancelled,on_status,on_text=None,fast=False,timeout=None):
  if cancelled():raise InterruptedError('已停止对话')
  key=gateway_key();models=gateway_models(key)
  selected=next((m for m in models if m['id']==model),None)
@@ -151,12 +152,12 @@ def tygpt_analyze(prompt,images,schema,model,cancelled,on_status,on_text=None):
    files.append({'file_name':path.name,'file_type':mime,'file_base64':base64.b64encode(path.read_bytes()).decode('ascii')})
   except (OSError,ValueError,TypeError):raise ValueError('TYGPT参考图片不可读取或格式尺寸无效') from None
  body={'message':prompt+'\n返回JSON结构：'+json.dumps(schema,ensure_ascii=False),'sender_id':str(uuid.uuid4()),'model':model,'files':files,'max_retries':0,'stream':False}
- effort=_reasoning_effort(selected)
+ effort=_reasoning_effort(selected,fast)
  if effort is not None:body['reasoning_effort']=effort
  if cancelled():raise InterruptedError('已停止对话')
  on_status('TYGPT正在理解画面与要求…')
  try:
-  with requests.post(BASE+'/agent/chat',headers={'Authorization':'Bearer '+key,'Content-Type':'application/json'},json=body,timeout=(10,420),allow_redirects=False) as response:
+  with requests.post(BASE+'/agent/chat',headers={'Authorization':'Bearer '+key,'Content-Type':'application/json'},json=body,timeout=(10,timeout or 420),allow_redirects=False) as response:
    if response.status_code!=200:_http_error(response.status_code,'对话请求')
    data=response.json()
  except _TygptError:raise
@@ -176,9 +177,9 @@ def tygpt_analyze(prompt,images,schema,model,cancelled,on_status,on_text=None):
  return result
 
 
-def analyze(prompt,images,schema,provider,model,cancelled,on_status,on_text=None):
- if provider=='tygpt':return tygpt_analyze(prompt,images,schema,model,cancelled,on_status,on_text)
+def analyze(prompt,images,schema,provider,model,cancelled,on_status,on_text=None,fast=False,timeout=None):
+ if provider=='tygpt':return tygpt_analyze(prompt,images,schema,model,cancelled,on_status,on_text,**({'fast':True} if fast else {}),**({'timeout':timeout} if timeout is not None else {}))
  if provider!='codex':raise ValueError('模型来源无效')
  from codex_client import CLIENT
  if model and model not in [m['id'] for m in CLIENT.models()]:raise ValueError('当前Codex账号没有提供所选模型')
- return CLIENT.analyze(prompt,images,schema,cancelled,on_status=on_status,**({'model_override':model} if model else {}),**({'on_text':on_text} if on_text else {}))
+ return CLIENT.analyze(prompt,images,schema,cancelled,on_status=on_status,**({'model_override':model} if model else {}),**({'on_text':on_text} if on_text else {}),**({'fast':True} if fast else {}),**({'timeout':timeout} if timeout is not None else {}))

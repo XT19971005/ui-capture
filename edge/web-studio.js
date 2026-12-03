@@ -15,6 +15,11 @@ $('output-go').onclick=async()=>{if(!current||busy)return;const type=$('output-f
   function walk(n){if(chosen.has(n._sid))return current._linkChildren===false?{...clone(n),children:(n.children||[]).map(walk).filter(Boolean)}:clone(n);const children=(n.children||[]).map(walk).filter(Boolean);if(!children.length)return null;return {...clone(n),type:'box',...D.bounds(n),background:null,borders:[],rasterStyle:null,children}}
   const root=walk(current.root);D.move(root,-x,-y);return {...clone(current),_projectId:undefined,title:(current.title||'AI拆图助手')+' · 所选',width:w,height:h,background:null,scope:'region',root};
  }
+ function insertCopy(copy,parent,index){
+  function resetIds(node){node._sid=B.id();(node.children||[]).forEach(resetIds)}
+  resetIds(copy);D.move(copy,24,24);copy.name=(copy.name||'图层')+' 副本';
+  parent.children.splice(index,0,copy);return copy._sid;
+ }
  const adapter={kind:'web',viewport:view,layerRoot:$('layer-tree'),get:()=>current,primary:()=>selected,busy:()=>busy,scale:()=>scale,
   styleTarget:id=>map().get(id)?.node,
   canSelect:()=>!!current,panning:()=>hand||space,point:e=>{const r=$('artboard').getBoundingClientRect();return {x:(e.clientX-r.left)/scale,y:(e.clientY-r.top)/scale}},rect:b=>{const r=$('artboard').getBoundingClientRect();return {x:r.left+b.x*scale,y:r.top+b.y*scale,width:b.width*scale,height:b.height*scale}},
@@ -30,9 +35,15 @@ $('output-go').onclick=async()=>{if(!current||busy)return;const type=$('output-f
   async finish(before,label){ShijiePSD.validateCapture(current);current._studioStep={label,time:Date.now()};checkpoint(before);await draw(undefined,undefined,true);scheduleSave();status(label+'，可撤销')},
   async restore(doc){current=clone(doc);await draw()},
   copy(ids){return ids.map(id=>{const n=clone(map().get(id).node);if(current._linkChildren===false)n.children=[];return n})},
-  paste(copies){const newIds=[];function reset(n){n._sid=B.id();(n.children||[]).forEach(reset)}for(const n of copies){reset(n);D.move(n,24,24);n.name=(n.name||'图层')+' 副本';current.root.children.push(n);newIds.push(n._sid)}return newIds},
+  paste(copies){const root=current.root;return copies.map(copy=>insertCopy(copy,root,root.children.length))},
   reorder(ids,target,above){const idx=map(),parent=idx.get(target)?.parent;if(!parent||ids.some(id=>idx.get(id)?.parent!==parent))throw Error('请在同一父组内排序，或拖动整个分组');const set=new Set(ids),moving=parent.children.filter(n=>set.has(n._sid)),rest=parent.children.filter(n=>!set.has(n._sid)),at=rest.findIndex(n=>n._sid===target);if(at<0||!moving.length)throw Error('无法调整当前图层顺序');rest.splice(at+(above?1:0),0,...moving);parent.children=rest;},
-  mutate(action,ids,value){const idx=map(),items=ids.map(id=>idx.get(id)).filter(Boolean);if(action==='duplicate')return this.paste(this.copy(ids));if(action==='delete'){for(const {node:n,parent} of items){if(!parent)throw Error('画布根图层不能删除');const at=parent.children.indexOf(n);parent.children.splice(at,1,...(current._linkChildren===false?n.children||[]:[]))}return []}
+  mutate(action,ids,value){const idx=map(),items=ids.map(id=>idx.get(id)).filter(Boolean);
+   if(action==='duplicate'){
+    if(items.some(item=>!item.parent))throw Error('画布根图层不能创建副本');
+    const copies=this.copy(ids);
+    return items.map(({node,parent},i)=>insertCopy(copies[i],parent,parent.children.indexOf(node)+1));
+   }
+   if(action==='delete'){for(const {node:n,parent} of items){if(!parent)throw Error('画布根图层不能删除');const at=parent.children.indexOf(n);parent.children.splice(at,1,...(current._linkChildren===false?n.children||[]:[]))}return []}
    if(action==='group'){if(items.length<2)throw Error('请选择至少两个图层');if(items.some(i=>!i.parent))throw Error('画板根层不能分组');const ancestors=n=>{const list=[];while(n){list.push(n);n=idx.get(n._sid)?.parent}return list},chains=items.map(i=>ancestors(i.parent)),parent=chains[0].find(n=>chains.every(c=>c.includes(n)));if(!parent)throw Error('没有共同父层');const original=[...parent.children],order=new Map([...idx.keys()].map((id,i)=>[id,i])),children=items.map(i=>i.node).sort((x,y)=>order.get(x._sid)-order.get(y._sid)),last=Math.max(...items.map(item=>{let n=item.node,p=item.parent;while(p!==parent){n=p;p=idx.get(p._sid).parent}return original.indexOf(n)}));for(const item of items){if(current._linkChildren!==false){let p=item.parent;while(p&&p!==parent){item.node.opacity=(item.node.opacity??1)*(p.opacity??1);if(p.visible===false)item.node.visible=false;p=idx.get(p._sid)?.parent}}item.parent.children=item.parent.children.filter(c=>c!==item.node)}const at=parent.children.filter(n=>original.indexOf(n)<=last).length,b=B.bounds(children.map(D.bounds)),group={type:'box',_sid:B.id(),name:'分组',_studioGroup:true,...b,opacity:1,background:null,borders:[],children};parent.children.splice(at,0,group);D.clean(current);return [group._sid]}
    if(action==='ungroup'){const next=[];for(const {node:n,parent} of items){if(!n._studioGroup||!parent)throw Error('请选择手动建立的分组');const at=parent.children.indexOf(n);parent.children.splice(at,1,...n.children);next.push(...n.children.map(c=>c._sid))}return next}
    if(action==='rename'){items.forEach(({node:n},i)=>n.name=value+(items.length>1?' '+(i+1):''));return ids}

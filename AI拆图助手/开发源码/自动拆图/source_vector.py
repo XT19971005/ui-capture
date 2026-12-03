@@ -318,9 +318,42 @@ def grid_panel_parts(image,layer):
     return parts
 
 
-def reconstruct(image, layer, node, companions=(), check_connectivity=True):
+def reconstruct(image, layer, node, companions=(), check_connectivity=True, underlay=()):
     """Return a source-aligned editable path, or fail before publishing an approximation."""
+    # An opaque panel continues underneath its text, icons and badges. Check the
+    # planned contour against visible panel pixels before using it as a whole.
+    instruction = layer.get('instruction', '')
+    if (re.search(r'底板|底框|背景板|面板', layer['name']) and
+            re.search(r'连续板面|补齐.{0,12}(?:板面|遮挡)|补全.{0,12}(?:板面|遮挡)', instruction) and
+            len(re.findall('[Mm]', node['d'])) == 1):
+        box = layer['box']
+        x, y, width, height = (box[k] for k in ('x', 'y', 'width', 'height'))
+        if not (0 <= x < x+width <= image.width and 0 <= y < y+height <= image.height):
+            raise _failure(layer['name'], '底板轮廓超出原图，需校对边界')
+        shape = _render(node['d'], width, height) >= 128
+        rgb = np.asarray(image.convert('RGB').crop((x,y,x+width,y+height)), dtype=float)
+        fill = node['fill']
+        target = [int(fill[i:i+2],16) for i in (1,3,5)]
+        observed = np.linalg.norm(rgb-target, axis=2) < 43
+        shared = np.count_nonzero(shape & observed)
+        if shared < .25*max(1,shape.sum()) or shared < .94*max(1,observed.sum()):
+            raise _failure(layer['name'], '完整底板与可见底色不符，请校对轮廓')
+        result = copy.deepcopy(node)
+        result.update(sourceFidelity={'version':2,'method':'occluded-panel-contour','sourceBox':copy.deepcopy(box)},
+                      review=True,assetReviewStatus='NEEDS_REVIEW')
+        return result
     alpha, (x, y), fill = observed_ink(image, layer, companions, check_connectivity)
+    # Continue a wordmark's coloured outline underneath its opaque glyphs.
+    # A one-pixel overlap prevents seams between independently traced colours.
+    for part in underlay:
+        face, (fx, fy), _ = observed_ink(image, part, check_connectivity=False)
+        left, top = max(x, fx), max(y, fy)
+        right, bottom = min(x+alpha.shape[1], fx+face.shape[1]), min(y+alpha.shape[0], fy+face.shape[0])
+        if left >= right or top >= bottom:
+            continue
+        backing = np.zeros_like(alpha)
+        backing[top-y:bottom-y, left-x:right-x] = face[top-fy:bottom-fy, left-fx:right-fx]
+        alpha = np.maximum(alpha, cv2.dilate(backing, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))))
     scale = max(1, min(8, int(math.sqrt(4000000/max(1, alpha.size)))))
     enlarged = cv2.resize(alpha, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
     ink = (enlarged >= .5).astype('uint8')*255

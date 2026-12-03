@@ -61,6 +61,20 @@
    expire(){if(confirmed.every(Boolean))return false;confirmed.fill(true);return true}
   };
  }
+ const stepRanges={move:[-30000,30000],rotate:[-3600,3600],scale:[0,100],brightness:[0,100],blur:[0,256],glow:[0,256],shake:[0,3000],bounce:[0,3000],opacity:[0,1],wipe:[0,1]};
+ function validateSteps(steps,nodes){
+  if(steps===undefined)return;
+  if(!Array.isArray(steps)||steps.length>64)throw Error('每个对象最多支持 64 个动效步骤');
+  const integer=(v,min,max)=>Number.isInteger(v)&&v>=min&&v<=max;
+  for(const step of steps){
+   if(!step||!nodes.has(step.targetId)||!Object.hasOwn(stepRanges,step.effect))throw Error('动效步骤的目标或效果无效');
+   if(!['start','click','hover','press'].includes(step.trigger)||!['x','y'].includes(step.axis)||
+      !['linear','ease','ease-in','ease-out','ease-in-out'].includes(step.easing))throw Error('动效步骤的触发、方向或缓动无效');
+   const [min,max]=stepRanges[step.effect];
+   if(![step.from,step.to].every(v=>Number.isFinite(v)&&v>=min&&v<=max))throw Error('动效步骤的起止值超出范围');
+   if(!integer(step.at,0,60000)||!integer(step.duration,1,60000)||!integer(step.repeat,1,100))throw Error('动效步骤的时间或次数超出范围');
+  }
+ }
  function validatePlan(value,doc){
   if(value?.version!==1||typeof value.summary!=='string'||value.summary.length>4000||!Array.isArray(value.behaviors)||value.behaviors.length>100)throw Error('交互方案格式无效');
   const nodes=new Map(bindableNodes(doc).map(n=>[n.id,n])),used=new Set(),keys=new Set();
@@ -71,6 +85,7 @@
    if(Object.entries(enums).some(([key,options])=>!options.includes(b[key])))throw Error('交互方案包含不支持的动作');
    if(['torso','hem','track'].includes(b.idle)&&(b.targetIds.length!==1||nodes.get(b.targetIds[0]).type!=='image'))throw Error('角色网格动效需要绑定一张图片图层');
    if(b.targetIds.some(id=>rosterIds.has(id))&&(b.targetIds.length!==1||!referencedHeroes.has(b.targetIds[0])||b.role!=='decoration'))throw Error('备用立绘只用于已绑定的人物动效');
+   validateSteps(b.steps,nodes);
    if(b.meshTrack!==undefined||b.idle==='track')validateMeshTrack(b.meshTrack);
    for(const [key,[min,max]] of Object.entries(motionFields)){
     if(Object.hasOwn(b,key)&&(!Number.isFinite(b[key])||b[key]<min||b[key]>max))throw Error('摆动参数超出范围');
@@ -218,6 +233,11 @@
    const existing=item.targetIds.map(id=>byLayer.get(id)).filter(Boolean),old=existing[0];
    if(old&&!sameTargets(old.targetIds,item.targetIds)){skipped.push(old.label);continue}
    const next={...old,...item,...(old?{id:old.id,targetIds:old.targetIds}:{})};
+   if(scope&&item.steps!==undefined){
+    if(!Array.isArray(item.steps)||item.steps.some(s=>!scope.targetIds.includes(s?.targetId)))throw Error('动效步骤超出选中范围');
+    const outside=(old?.steps||[]).filter(s=>!scope.targetIds.includes(s.targetId));
+    next.steps=[...item.steps,...outside];
+   }
    delete next.meshTrack;
    if(old?.meshTrack&&(next.idle==='track'||!scope)){
     next.idle='track';next.meshTrack=old.meshTrack;
@@ -242,8 +262,22 @@
   return {plan,layout:effectiveLayout,nextNodes,changed,skipped:[...new Set(skipped)]};
  }
  const effectLabels={role:{button:'按钮',control:'控件',decoration:'装饰'},enter:{fade:'淡入',rise:'上浮淡入',pop:'缩放淡入'},idle:{float:'轻微浮动',breathe:'呼吸',pulse:'柔和明暗',sway:'转轴摆动',cloth:'披风柔摆',torso:'上身呼吸',hem:'袍摆跟随',track:'网格关键帧'},hover:{glow:'高亮',lift:'轻微抬起'},press:{scale:'缩小回弹'},action:{feedback:'点击反馈',toggle:'切换状态'}};
+ const stepLabels={
+  trigger:{start:'开始时',click:'点击',hover:'悬停',press:'按下'},
+  effect:{move:'移动',scale:'缩放',rotate:'旋转',opacity:'透明度',blur:'模糊',brightness:'亮度',wipe:'擦显',shake:'抖动',bounce:'弹跳',glow:'发光'},
+  axis:{x:'水平 X',y:'垂直 Y'},
+  easing:{linear:'匀速',ease:'平滑','ease-in':'加速','ease-out':'减速','ease-in-out':'先加速后减速'}
+ };
+ const stepUnits={move:'px',scale:'倍',rotate:'°',opacity:'',blur:'px',brightness:'倍',wipe:'',shake:'px',bounce:'px',glow:'px'};
+ const directionalSteps=new Set(['move','shake','bounce','wipe']);
+ function describeStep(step,layerName){
+  const unit=stepUnits[step.effect],direction=directionalSteps.has(step.effect)?' '+stepLabels.axis[step.axis]:'';
+  return stepLabels.trigger[step.trigger]+' · '+layerName+' · '+stepLabels.effect[step.effect]+direction+
+   ' '+step.from+unit+' → '+step.to+unit+'，'+step.at+' ms 开始，持续 '+step.duration+' ms，'+stepLabels.easing[step.easing]+'，'+step.repeat+' 次';
+ }
  function summarizeBehavior(b){
   const parts=[effectLabels.role[b.role]];
+  if(b.steps?.length)parts.push(b.steps.length+' 个动作步骤');
   if(b.enter!=='none')parts.push('入场 '+effectLabels.enter[b.enter]+' '+b.duration+' ms'+(b.delay?'，延迟 '+b.delay+' ms':''));
   if(b.idle!=='none')parts.push('待机 '+effectLabels.idle[b.idle]+'（'+(b.idlePeriod??3200)+' ms/轮）');
   if(b.hover!=='none')parts.push('悬停 '+effectLabels.hover[b.hover]);
@@ -322,13 +356,20 @@
   const svg=host.querySelector('svg');if(!svg)throw Error('预览画布不可用');svg.setAttribute('viewBox',`0 0 ${width} ${height}`);svg.removeAttribute('width');svg.removeAttribute('height');svg.style.cssText='display:block;width:100%;height:100%;overflow:hidden';
   const ns='http://www.w3.org/2000/svg',animations=new Set(),timelineAnimations=[],listeners=[],groups=[],overlays=[],meshRenderers=new Set(),meshTracks=new Map(),feedbackSettings=new Map();
   const editing=Number.isFinite(options.previewTime);
-  let running=options.running!==false,paused=editing||options.startPaused===true,motion=options.motion!==false,disposed=false;
+  let running=options.running!==false,paused=editing||options.startPaused===true,motion=options.motion??!globalThis.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches,disposed=false;
   const layerMap=new Map();for(const el of svg.querySelectorAll('[data-id]')){const id=el.getAttribute('data-id');if(!layerMap.has(id))layerMap.set(id,[]);layerMap.get(id).push(el)}
   const feedback=document.createElement('div');feedback.className='ip-feedback';feedback.hidden=true;feedback.setAttribute('role','dialog');feedback.setAttribute('aria-modal','true');feedback.setAttribute('aria-label','点击反馈');const card=document.createElement('div'),heading=document.createElement('strong'),message=document.createElement('p'),hint=document.createElement('small'),close=document.createElement('button');close.type='button';close.textContent='返回当前页';hint.textContent='交互预览 · 不会打开外部网站或提交真实操作';card.append(heading,message,hint,close);feedback.append(card);host.append(feedback);let lastFocus=null;
   const listen=(el,name,fn)=>{el.addEventListener(name,fn);listeners.push(()=>el.removeEventListener(name,fn))};
   function hideFeedback(){feedback.hidden=true;lastFocus?.focus()}
   listen(close,'click',hideFeedback);listen(feedback,'keydown',e=>{if(e.key==='Escape'){e.stopPropagation();hideFeedback()}if(e.key==='Tab'){e.preventDefault();close.focus()}});
-  function animate(el,frames,timing){if(!motion||disposed)return null;const a=el.animate(frames,timing);animations.add(a);a.finished.then(()=>animations.delete(a),()=>animations.delete(a));if(paused)a.pause();return a}
+  function animate(el,frames,timing){
+   if(!motion||disposed)return null;
+   const a=el.animate(frames,timing);
+   animations.add(a);a.finished.then(()=>animations.delete(a),()=>animations.delete(a));
+   if(movingHotspots.size&&el.hasAttribute('data-ip-effect')&&frames.some(f=>f.transform))followAnimation(a);
+   if(paused)a.pause();
+   return a;
+  }
   let meshFrame=0,previousTick=null,pendingMeshes=0,meshTime=options.previewTime??options.startTime??0;
   let duration=0,looping=false;
   function timing(b){
@@ -345,10 +386,97 @@
    animation.currentTime=meshTime;
    timelineAnimations.push(animation);
   }
+  const stepChannels=new Map(),startSteps=[];
+  const geometryEffects=new Set(['move','scale','rotate','shake','bounce']);
+  const movedLayers=new Set(plan.behaviors.flatMap(b=>(b.steps||[]).filter(step=>geometryEffects.has(step.effect)).map(step=>step.targetId)));
+  const movingHotspots=new Map(),geometryAnimations=new Set(),hoverHolds=new Map();
+  let hotspotFrame=0;
+  function alignHotspots(){
+   if(!movingHotspots.size||disposed)return;
+   const stage=svg.getBoundingClientRect(),updates=[];
+   if(!stage.width||!stage.height)return;
+   for(const [button,layers] of movingHotspots){
+    if(button.parentNode!==host)continue;
+    const rects=layers.map(el=>el.getBoundingClientRect());
+    if(!rects.length)continue;
+    const left=Math.min(...rects.map(r=>r.left)),top=Math.min(...rects.map(r=>r.top));
+    const right=Math.max(...rects.map(r=>r.right)),bottom=Math.max(...rects.map(r=>r.bottom));
+    updates.push([button,(left-stage.left)/stage.width,(top-stage.top)/stage.height,(right-left)/stage.width,(bottom-top)/stage.height]);
+   }
+   for(const [button,x,y,w,h] of updates){
+    button.style.left=x*100+'%';button.style.top=y*100+'%';
+    button.style.width=w*100+'%';button.style.height=h*100+'%';
+   }
+  }
+  function queueHotspots(){
+   if(hotspotFrame||disposed||!movingHotspots.size)return;
+   hotspotFrame=requestAnimationFrame(()=>{
+    hotspotFrame=0;alignHotspots();
+    if(!paused&&geometryAnimations.size)queueHotspots();
+   });
+  }
+  function followAnimation(animation){
+   geometryAnimations.add(animation);queueHotspots();
+   const settled=()=>{geometryAnimations.delete(animation);queueHotspots()};
+   animation.finished.then(settled,settled);
+  }
+  function stepGroup(layer,step){
+   let channels=stepChannels.get(layer);
+   if(!channels){channels=new Map();stepChannels.set(layer,channels)}
+   const key=['move','shake','bounce'].includes(step.effect)?step.effect+'-'+step.axis:step.effect;
+   if(channels.has(key))return channels.get(key);
+   // Wrap the legacy effect as well so that a mesh surface follows its source layer.
+   const anchor=layer.parentElement?.hasAttribute('data-ip-effect')?layer.parentElement:layer;
+   const g=document.createElementNS(ns,'g');
+   g.setAttribute('data-ip-step',key);
+   g.style.transformBox='fill-box';g.style.transformOrigin='center';
+   anchor.parentNode.insertBefore(g,anchor);g.append(anchor);
+   channels.set(key,g);groups.push(g);
+   return g;
+  }
+  function stepFrames(step){
+   const axis=step.axis==='y'?'Y':'X';
+   function frame(value){
+    switch(step.effect){
+     case 'move':case 'shake':case 'bounce':return {transform:'translate'+axis+'('+value+'px)'};
+     case 'scale':return {transform:'scale('+value+')'};
+     case 'rotate':return {transform:'rotate('+value+'deg)'};
+     case 'opacity':return {opacity:value};
+     case 'blur':return {filter:'blur('+value+'px)'};
+     case 'brightness':return {filter:'brightness('+value+')'};
+     case 'glow':return {filter:'drop-shadow(0 0 '+value+'px white)'};
+     case 'wipe':{
+      const edge=(1-value)*100+'%';
+      return {clipPath:'inset('+(axis==='X'?'0 '+edge+' 0 0':'0 0 '+edge+' 0')+') fill-box'};
+     }
+    }
+   }
+   if(step.effect==='shake'||step.effect==='bounce'){
+    const profile=step.effect==='shake'?[0,1,-1,1,-1,1,-1,0]:[0,-1,0,-.65,0,-.3,0];
+    return profile.map((factor,i)=>frame(factor*(step.from+(step.to-step.from)*i/(profile.length-1))));
+   }
+   return [frame(step.from),frame(step.to)];
+  }
+  function playStep(step,onTimeline){
+   const result=[];
+   const frames=stepFrames(step);
+   const timing={duration:step.duration,delay:step.at,easing:step.easing,iterations:step.repeat,fill:'forwards'};
+   for(const layer of layerMap.get(step.targetId)||[]){
+    const group=stepGroup(layer,step);
+    if(onTimeline)animateTimeline(group,frames,timing);
+    else{
+     const animation=animate(group,frames,timing);
+     if(geometryEffects.has(step.effect))followAnimation(animation);
+     result.push(animation);
+    }
+   }
+   return result;
+  }
   function seek(time){
    meshTime=time;
    if(!pendingMeshes)for(const render of meshRenderers)render(time);
    for(const animation of timelineAnimations)animation.currentTime=time;
+   alignHotspots();
   }
   function queueMeshFrame(){
    if(disposed||paused||pendingMeshes||meshFrame||!(meshRenderers.size||timelineAnimations.length))return;
@@ -365,6 +493,7 @@
   }
   function pauseMesh(value){
    previousTick=null;
+   queueHotspots();
    if(value){cancelAnimationFrame(meshFrame);meshFrame=0}
    else queueMeshFrame();
   }
@@ -612,6 +741,34 @@
    const button=document.createElement('button');button.type='button';button.className='ip-hotspot';button.setAttribute('aria-label',b.label);button.dataset.behavior=b.id;button.style.cssText=`left:${box.x/width*100}%;top:${box.y/height*100}%;width:${box.width/width*100}%;height:${box.height/height*100}%`;overlays.push(button);
    const slot=characterSelect?.slots.findIndex(item=>b.targetIds[0]===item.portraitId)??-1;
    if(slot>=0){button.dataset.characterSlot=String(slot);choiceButtons.set(slot,button)}
+   const steps=b.steps||[],eventRuns=new Map();
+   if(running&&motion&&!editing&&b.targetIds.some(id=>movedLayers.has(id))){
+    movingHotspots.set(button,b.targetIds.flatMap(id=>layerMap.get(id)||[]));
+   }
+   for(const step of steps)if(step.trigger==='start'){
+    duration=Math.max(duration,step.at+step.duration*step.repeat);
+    startSteps.push(step);
+   }
+   const hasTrigger=trigger=>steps.some(step=>step.trigger===trigger);
+   function stopSteps(trigger){
+    if(!eventRuns.has(trigger))return;
+    for(const animation of eventRuns.get(trigger)||[])animation.cancel();
+    eventRuns.delete(trigger);
+    queueHotspots();
+   }
+   function triggerSteps(trigger){
+    if(!running||!motion||paused||disposed)return;
+    const sequence=steps.filter(step=>step.trigger===trigger).sort((a,b)=>a.at-b.at);
+    if(!sequence.length)return;
+    stopSteps(trigger);
+    eventRuns.set(trigger,sequence.flatMap(step=>playStep(step,false)));
+   }
+   if(steps.length){
+    listen(button,'click',()=>triggerSteps('click'));
+    listen(button,'pointerdown',event=>{if(event.button===0)triggerSteps('press')});
+    listen(button,'keydown',event=>{if(!event.repeat&&(event.key==='Enter'||event.key===' '))triggerSteps('press')});
+    listeners.push(()=>{for(const trigger of eventRuns.keys())stopSteps(trigger)});
+   }
    const press=()=>{if(b.press==='scale')for(const g of effectGroups)animate(g,[{transform:'scale(1)'},{transform:'scale(.96)'},{transform:'scale(1)'}],{duration:180,easing:'ease-out'})};
    const click=()=>{if(slot>=0){if(!paused&&!selectState.done){press();characterControls?.choose(slot)}return}if(!running){options.onSelect?.(b.id);return}if(paused||!isClickable())return;lastFocus=button;press();if(b.action==='toggle'){const selected=button.getAttribute('aria-pressed')!=='true';button.setAttribute('aria-pressed',String(selected));for(const g of effectGroups)g.style.filter=selected?'brightness(1.13) drop-shadow(0 0 4px #b4ff78)':'';options.onAction?.(b.label+(selected?'：已选中':'：已取消'));}else if(b.action==='feedback'){heading.textContent=b.label;message.textContent=b.message||'已响应点击，下一页尚未接入。';feedback.hidden=false;close.focus();options.onAction?.(b.label+'：点击反馈')}else options.onAction?.(b.label+'：动效响应')};
    listen(button,'click',click);
@@ -619,19 +776,46 @@
    const leave=()=>{
     if(slot>=0||button.getAttribute('aria-pressed')!=='true')for(const g of effectGroups)g.style.filter='';
     for(const g of effectGroups)for(const a of g.getAnimations())if(a.effect?.getTiming().fill==='forwards')a.cancel();
+    if(movingHotspots.has(button)&&b.hover==='lift')queueHotspots();
    };
-   listen(button,'pointerenter',enter);listen(button,'pointerleave',leave);
-   listen(button,'focus',enter);listen(button,'blur',leave);
-   function isClickable(){return slot>=0||b.role!=='decoration'||b.action!=='none'||b.press!=='none'}
+   let pointerOver=false,keyboardFocused=false;
+   const enterHover=()=>{enter();triggerSteps('hover')};
+   const leaveHover=()=>{leave();stopSteps('hover')};
+   function releasePointer(){
+    hoverHolds.delete(button);
+    pointerOver=false;
+    if(!keyboardFocused)leaveHover();
+   }
+   listen(button,'pointerenter',()=>{
+    if(pointerOver)return;
+    pointerOver=true;
+    if(movingHotspots.has(button)&&(b.hover==='lift'||steps.some(step=>step.trigger==='hover'&&geometryEffects.has(step.effect)&&b.targetIds.includes(step.targetId)))){
+     // Keep a self-moving hover active along its path, without enlarging the click target.
+     const origin=button.getBoundingClientRect();
+     hoverHolds.set(button,event=>{
+      const current=button.getBoundingClientRect(),x=event.clientX,y=event.clientY;
+      if(x<Math.min(origin.left,current.left)||x>=Math.max(origin.right,current.right)||
+       y<Math.min(origin.top,current.top)||y>=Math.max(origin.bottom,current.bottom))releasePointer();
+     });
+    }
+    if(!keyboardFocused)enterHover();
+   });
+   listen(button,'pointerleave',event=>{
+    const hold=hoverHolds.get(button);
+    if(hold)hold(event);else releasePointer();
+   });
+   listen(button,'focus',()=>{keyboardFocused=button.matches(':focus-visible');if(keyboardFocused&&!pointerOver)enterHover()});
+   listen(button,'blur',()=>{keyboardFocused=false;if(!pointerOver)leaveHover()});
+   function isClickable(){return slot>=0||b.role!=='decoration'||b.action!=='none'||b.press!=='none'||hasTrigger('click')||hasTrigger('press')}
    function syncHotspot(){
     const clickable=isClickable();
-    if(!editing&&(!running||clickable||b.hover!=='none')){
+    if(!editing&&(!running||clickable||b.hover!=='none'||hasTrigger('hover'))){
      if(button.parentNode!==host){
       const next=overlays.slice(overlays.indexOf(button)+1).find(el=>el.parentNode===host);
       host.insertBefore(button,next??null);
      }
     }else button.remove();
-    button.tabIndex=running&&!clickable?-1:0;
+    button.tabIndex=running&&!clickable&&!hasTrigger('hover')?-1:0;
     button.classList.toggle('ip-hover-only',running&&!clickable);
     if(slot>=0)return;
     if(b.action==='toggle'){
@@ -648,6 +832,13 @@
    });
    if(running&&motion)for(const g of effectGroups){if(['cloth','torso','hem','track'].includes(b.idle))animateMesh(g,box,b);const enterFrames={fade:[{opacity:0},{opacity:1}],rise:[{opacity:0,transform:'translateY(8px)'},{opacity:1,transform:'translateY(0)'}],pop:[{opacity:0,transform:'scale(.94)'},{opacity:1,transform:'scale(1)'}]}[b.enter];if(enterFrames&&!options.skipEntrance)animateTimeline(g,enterFrames,{duration:b.duration,delay:b.delay,easing:'cubic-bezier(.2,.7,.2,1)',fill:'backwards'});const sway=b.swayDegrees??4;const idleFrames={sway:[{transform:'rotate(0deg)'},{transform:'rotate('+sway+'deg)'},{transform:'rotate(0deg)'},{transform:'rotate('+(-sway)+'deg)'},{transform:'rotate(0deg)'}],float:[{transform:'translateY(0)'},{transform:'translateY(-2px)'},{transform:'translateY(0)'}],breathe:[{transform:'scale(1)'},{transform:heroIdle?'translateY(-3px) scale(1.013)':'scale(1.008)'},{transform:'scale(1)'}],pulse:[{filter:'brightness(1)'},{filter:'brightness(1.07)'},{filter:'brightness(1)'}]}[b.idle];if(idleFrames)animateTimeline(g,idleFrames,{duration:schedule.period,delay:schedule.delay,iterations:Infinity,easing:'ease-in-out'})}
   }
+  if(movingHotspots.size){
+   const updateHolds=event=>{for(const check of hoverHolds.values())check(event)};
+   listen(host,'pointermove',updateHolds);listen(host,'pointerleave',updateHolds);
+   const resizeObserver=new ResizeObserver(queueHotspots);resizeObserver.observe(host);
+   listeners.push(()=>{resizeObserver.disconnect();cancelAnimationFrame(hotspotFrame);hoverHolds.clear()});
+  }
+  if(running&&motion&&!editing)for(const step of startSteps.sort((a,b)=>a.at-b.at))playStep(step,true);
   function mountFightPresentation(spec){
    const readLayer=id=>(layerMap.get(id)||[])[0],knownLengths=new Map(),textChanges=new Map(),originalStyles=new Map();
    const createSVG=(name,attrs={})=>{const el=document.createElementNS(ns,name);for(const [key,value] of Object.entries(attrs))el.setAttribute(key,value);return el};
@@ -885,7 +1076,7 @@
 .ip-fight-sweep{background:linear-gradient(90deg,transparent 31%,#af5b833b 39%,#ffb57070 46%,#fff1c4aa 49%,#ff972f53 51%,transparent 65%)}
 .ip-fight-edge{background:linear-gradient(115deg,#69dfff35,transparent 36%,transparent 64%,#ff496c40)}
 .ip-stage[data-stage]:focus-visible{outline:2px solid #775ca3;outline-offset:3px}`;
- function exportHTML(doc,plan,svg,{soundVolume=.75,soundEnabled=true}={}){const volume=Number.isFinite(soundVolume)?Math.round(Math.max(0,Math.min(1,soundVolume))*100):75;const json=v=>JSON.stringify(v).replace(/</g,'\\u003c'),boxes=Object.fromEntries(plan.behaviors.map(b=>[b.id,bounds(doc,b)]));return '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>交互预览</title><style>body{margin:0;background:#14151f;color:#eee;font:14px system-ui}header{height:54px;display:flex;align-items:center;gap:12px;padding:0 20px}header strong{margin-right:auto}header button{padding:6px 14px;background:#342942;color:white;border:1px solid #7d699a;border-radius:6px}header label{display:flex;align-items:center;gap:6px}header input{width:100px;accent-color:#ab8de5}main{height:calc(100dvh - 75px);display:grid;place-items:center;padding:10px;box-sizing:border-box}.ip-stage{width:min(100%,calc((100dvh - 95px)*'+doc.width/doc.height+'));aspect-ratio:'+doc.width+'/'+doc.height+'}'+runtimeCSS+'</style><header><strong>交互预览</strong><button id="replay">重播</button><button id="pause">暂停</button>'+(plan.characterSelect?'<button id="sound" aria-pressed="'+String(soundEnabled)+'">'+(soundEnabled?'静音':'开启声音')+'</button><label>音量 <input id="sound-volume" type="range" min="0" max="100" value="'+volume+'"><output id="sound-level">'+volume+'%</output></label>':'')+'</header><main><div class="ip-stage">'+svg+'</div></main><script>const plan='+json(plan)+',boxes='+json(boxes)+',mount='+mountRuntime.toString()+',makeMeshRig='+createMeshRigRuntime.toString()+',selectionState='+characterSelectionState.toString()+',pickMarks='+characterPickMarks.toString()+',makeAudio='+createSelectionAudio.toString()+',host=document.querySelector(".ip-stage"),markup=host.innerHTML,sound=document.getElementById("sound"),audio=makeAudio();let run,paused=false;function start(){run?.destroy();host.innerHTML=markup;run=mount(host,plan,boxes,'+doc.width+','+doc.height+',{onSound:name=>audio.play(name,name!=="countdown")},selectionState,pickMarks,makeMeshRig);paused=false;document.getElementById("pause").textContent="暂停"}if(sound){const volume=document.getElementById("sound-volume"),level=document.getElementById("sound-level");const updateVolume=()=>{audio.setVolume(Number(volume.value)/100);level.value=volume.value+"%"};audio.setEnabled(sound.getAttribute("aria-pressed")==="true");updateVolume();volume.oninput=updateVolume;sound.onclick=()=>{const enabled=sound.getAttribute("aria-pressed")!=="true";audio.setEnabled(enabled);sound.setAttribute("aria-pressed",String(enabled));sound.textContent=enabled?"静音":"开启声音";if(enabled)audio.unlock()}};document.getElementById("replay").onclick=()=>{if(sound)audio.unlock();start()};document.getElementById("pause").onclick=()=>{paused=!paused;run.pause(paused);document.getElementById("pause").textContent=paused?"继续":"暂停"};document.addEventListener("keydown",event=>{if(event.code!=="Space"||event.defaultPrevented||event.isComposing||event.repeat||event.altKey||event.ctrlKey||event.metaKey||event.shiftKey||event.target.closest?.("button,input,select,textarea,a[href],[contenteditable],[role=button]")||document.querySelector(".ip-feedback:not([hidden])"))return;event.preventDefault();document.getElementById("pause").click()});start();<\/script></html>'}
+ function exportHTML(doc,plan,svg,{soundVolume=.75,soundEnabled=true}={}){const volume=Number.isFinite(soundVolume)?Math.round(Math.max(0,Math.min(1,soundVolume))*100):75;const json=v=>JSON.stringify(v).replace(/</g,'\\u003c'),boxes=Object.fromEntries(plan.behaviors.map(b=>[b.id,bounds(doc,b)]));return '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>交互预览</title><style>body{margin:0;background:#14151f;color:#eee;font:14px system-ui}header{height:54px;display:flex;align-items:center;gap:12px;padding:0 20px}header strong{margin-right:auto}header button{padding:6px 14px;background:#342942;color:white;border:1px solid #7d699a;border-radius:6px}header label{display:flex;align-items:center;gap:6px}header input{width:100px;accent-color:#ab8de5}main{height:calc(100dvh - 75px);display:grid;place-items:center;padding:10px;box-sizing:border-box}.ip-stage{width:min(100%,calc((100dvh - 95px)*'+doc.width/doc.height+'));aspect-ratio:'+doc.width+'/'+doc.height+'}'+runtimeCSS+'</style><header><strong>交互预览</strong><button id="replay">重播</button><button id="pause">暂停</button>'+(plan.characterSelect?'<button id="sound" aria-pressed="'+String(soundEnabled)+'">'+(soundEnabled?'静音':'开启声音')+'</button><label>音量 <input id="sound-volume" type="range" min="0" max="100" value="'+volume+'"><output id="sound-level">'+volume+'%</output></label>':'')+'</header><main><div class="ip-stage">'+svg+'</div></main><script>const plan='+json(plan)+',boxes='+json(boxes)+',mount='+mountRuntime.toString()+',makeMeshRig='+createMeshRigRuntime.toString()+',selectionState='+characterSelectionState.toString()+',pickMarks='+characterPickMarks.toString()+',makeAudio='+createSelectionAudio.toString()+',host=document.querySelector(".ip-stage"),markup=host.innerHTML,sound=document.getElementById("sound"),audio=makeAudio();let run,paused=false;function start(){run?.destroy();host.innerHTML=markup;run=mount(host,plan,boxes,'+doc.width+','+doc.height+',{onSound:name=>audio.play(name,name!=="countdown")},selectionState,pickMarks,makeMeshRig);paused=false;document.getElementById("pause").textContent="暂停"}if(sound){const volume=document.getElementById("sound-volume"),level=document.getElementById("sound-level");const updateVolume=()=>{audio.setVolume(Number(volume.value)/100);level.value=volume.value+"%"};audio.setEnabled(sound.getAttribute("aria-pressed")==="true");updateVolume();volume.oninput=updateVolume;sound.onclick=()=>{const enabled=sound.getAttribute("aria-pressed")!=="true";audio.setEnabled(enabled);sound.setAttribute("aria-pressed",String(enabled));sound.textContent=enabled?"静音":"开启声音";if(enabled)audio.unlock()}};document.getElementById("replay").onclick=()=>{if(sound)audio.unlock();start()};document.getElementById("pause").onclick=()=>{paused=!paused;run.pause(paused);document.getElementById("pause").textContent=paused?"继续":"暂停"};document.addEventListener("keydown",event=>{if(event.code!=="Space"||event.defaultPrevented||event.isComposing||event.repeat||event.altKey||event.ctrlKey||event.metaKey||event.shiftKey||event.target.closest?.("button,input,select,textarea,a[href],[contenteditable],[role=button]")||document.querySelector(".ip-feedback:not([hidden])"))return;event.preventDefault();document.getElementById("pause").click()});start();<\/script></html>'.replace(/\r\n/g,'\n')}
  const api=window.ShijieInteraction={validatePlan,applyAnalysisTitle,validateMeshTrack,createMeshRigRuntime,prepareProposal,createSelectionAudio,characterSelectionState,characterPickMarks,applyLayout,bounds,sceneKey,signature,visibleNodes,renderScene,mountRuntime,exportHTML};
  if(typeof document==='undefined')return;
  if(!window.studio||!document.getElementById('image-file')){document.documentElement.classList.remove('interaction-restoring');return}
@@ -905,7 +1096,18 @@
   <input id="ip-sound-volume" type="range" min="0" max="100" value="75" data-sound-volume>
   <div class="ip-sound-samples"><button type="button" data-sound-cue="select">试听切换</button><button type="button" data-sound-cue="confirm">试听确认</button><button type="button" data-sound-cue="countdown">试听倒计时</button></div>
  </div>
- </div><label><input type="checkbox" data-reference> 对照原图</label></div><div class="ip-preview-space"><div class="ip-stage" data-stage></div><div class="ip-empty" data-empty><b>打开或新建交互工程</b><p>已有交互工程，点顶部「打开工程」继续编辑。<br>要新建，先在「图片拆分」打开来源工程，再到这里点「新建交互工程」。</p></div></div><section class="ip-keyframe-panel" data-keyframe-panel aria-label="关键帧编辑" hidden><div class="ip-keyframe-header"><strong data-keyframe-object></strong><output data-keyframe-position></output><button data-keyframe-prev aria-label="上一帧">‹</button><button data-keyframe-next aria-label="下一帧">›</button></div><input data-keyframe-slider type="range" min="0" max="1" step="1" aria-label="关键帧位置"><label data-keyframe-bones hidden>骨骼 <select data-keyframe-bone aria-label="骨骼"></select></label><div class="ip-keyframe-point" data-keyframe-point hidden><span data-keyframe-vertex></span><label>X 偏移<input data-mesh-axis="0" type="number" min="-160" max="160" step=".1"></label><label>Y 偏移<input data-mesh-axis="1" type="number" min="-160" max="160" step=".1"></label><label data-mesh-angle hidden>旋转 °<input data-mesh-axis="2" type="number" min="-90" max="90" step=".1"></label></div></section><div class="ip-playback-bar" data-playback-bar hidden><input type="range" data-playback-position min="0" max="0" step="any" aria-label="动画进度"><output data-playback-time aria-hidden="true"></output></div><footer data-notice role="status">打开拆图工程后即可开始。</footer></main><aside class="ip-settings"><div class="ip-section-title">对象设置</div><div data-selection-empty class="ip-muted">选择交互对象以编辑。</div><div data-settings hidden><h3 data-label></h3><p data-layers class="ip-muted"></p><p data-live-settings class="ip-muted" hidden>播放时可改悬停、按下和点击反馈。停止后可改入场和循环动效。</p><label>对象类型<select data-field="role"><option value="decoration">装饰</option><option value="button">按钮</option><option value="control">控件</option></select></label><label>入场<select data-field="enter"><option value="none">无</option><option value="fade">淡入</option><option value="rise">上浮淡入</option><option value="pop">轻微缩放淡入</option></select></label><label>持续动效<select data-field="idle"><option value="none">无</option><option value="float">轻微浮动</option><option value="breathe">轻微呼吸</option><option value="pulse">柔和明暗</option><option value="sway">绕转轴摆动</option><option value="cloth">披风柔摆（固定连接侧）</option><option value="torso">上身呼吸（固定腰线）</option><option value="hem">袍摆跟随（固定上沿）</option><option value="track" disabled>网格关键帧</option></select></label><div data-sway-settings hidden><div class="ip-numbers"><label>转轴 X<input data-field="pivotX" type="number" min="0" max="1" step=".01"></label><label>转轴 Y<input data-field="pivotY" type="number" min="0" max="1" step=".01"></label></div><div class="ip-numbers"><label>摆幅 °<input data-field="swayDegrees" type="number" min="0" max="30" step=".5"></label><label>循环时长 ms<input data-field="idlePeriod" type="number" min="400" max="12000" step="100"></label></div></div><label>悬停<select data-field="hover"><option value="none">无</option><option value="glow">高亮</option><option value="lift">轻微抬起</option></select></label><label>按下<select data-field="press"><option value="none">无</option><option value="scale">缩小回弹</option></select></label><label>点击动作<select data-field="action"><option value="none">仅动效</option><option value="feedback">显示点击反馈</option><option value="toggle">切换选中状态</option></select></label><label>反馈文案<textarea data-field="message" rows="4" maxlength="1200"></textarea></label><div class="ip-numbers"><label>入场时长 ms<input data-field="duration" type="number" min="100" max="5000" step="50"></label><label>延迟 ms<input data-field="delay" type="number" min="0" max="5000" step="50"></label></div></div><p class="ip-muted ip-save-hint"></p></aside><aside class="ip-chat" aria-label="交互 AI 助手"><header><strong>✦ AI 助手</strong><button hidden data-new-chat>新对话</button></header><div class="ip-chat-progress" data-chat-progress></div><div class="ip-chat-body"><div data-ai-history role="log" aria-label="交互对话"></div><section data-ai-proposal aria-label="交互分析建议" hidden></section></div><div class="ip-chat-compose"><div data-ai-review-actions hidden><button data-ai-confirm class="primary">确认并制作</button><button data-ai-discard>放弃建议</button></div><label class="ip-ai-scope"><input type="checkbox" data-ai-scope><span data-ai-target>整页分析</span></label><label class="ip-ai-input-label" for="ip-ai-request">交互需求</label><textarea id="ip-ai-request" rows="3" maxlength="3000" placeholder="说说你想怎么调整排版、交互或动效…"></textarea><div><button data-chat-cancel hidden>停止</button><button data-ai-apply class="primary">发送</button></div></div></aside></div>`;document.querySelector('.workspace').after(root);
+ </div><label><input type="checkbox" data-reference> 对照原图</label></div><div class="ip-preview-space"><div class="ip-stage" data-stage></div><div class="ip-empty" data-empty><b>打开或新建交互工程</b><p>导入或粘贴图片即可制作动效。已有分层工程可从「打开工程」载入。</p></div></div><section class="ip-keyframe-panel" data-keyframe-panel aria-label="关键帧编辑" hidden><div class="ip-keyframe-header"><strong data-keyframe-object></strong><output data-keyframe-position></output><button data-keyframe-prev aria-label="上一帧">‹</button><button data-keyframe-next aria-label="下一帧">›</button></div><input data-keyframe-slider type="range" min="0" max="1" step="1" aria-label="关键帧位置"><label data-keyframe-bones hidden>骨骼 <select data-keyframe-bone aria-label="骨骼"></select></label><div class="ip-keyframe-point" data-keyframe-point hidden><span data-keyframe-vertex></span><label>X 偏移<input data-mesh-axis="0" type="number" min="-160" max="160" step=".1"></label><label>Y 偏移<input data-mesh-axis="1" type="number" min="-160" max="160" step=".1"></label><label data-mesh-angle hidden>旋转 °<input data-mesh-axis="2" type="number" min="-90" max="90" step=".1"></label></div></section><div class="ip-playback-bar" data-playback-bar hidden><input type="range" data-playback-position min="0" max="0" step="any" aria-label="动画进度"><output data-playback-time aria-hidden="true"></output></div><footer data-notice role="status">打开拆图工程后即可开始。</footer></main><aside class="ip-settings"><div class="ip-section-title">对象设置</div><div data-selection-empty class="ip-muted">选择交互对象以编辑。</div><div data-settings hidden><h3 data-label></h3><p data-layers class="ip-muted"></p><section class="ip-step-section" aria-label="动作步骤">
+ <div class="ip-step-heading"><strong>动作步骤</strong><button type="button" data-add-step>添加步骤</button></div>
+ <ol class="ip-step-list" data-step-list aria-label="动作步骤列表"></ol>
+ <fieldset class="ip-step-editor" data-step-editor hidden><legend data-step-title>编辑步骤</legend>
+ <label>目标图层<select data-step-field="targetId"></select></label>
+ <div class="ip-step-pair"><label>触发<select data-step-field="trigger"></select></label><label>效果<select data-step-field="effect"></select></label></div>
+ <label data-step-axis>方向<select data-step-field="axis"></select></label>
+ <div class="ip-step-pair"><label><span data-step-from>起始值</span><input data-step-field="from" type="number" step="any"></label><label><span data-step-to>结束值</span><input data-step-field="to" type="number" step="any"></label></div>
+ <div class="ip-step-pair"><label>开始 ms<input data-step-field="at" type="number" min="0" max="60000" step="1"></label><label>时长 ms<input data-step-field="duration" type="number" min="1" max="60000" step="1"></label></div>
+ <div class="ip-step-pair"><label>缓动<select data-step-field="easing"></select></label><label>次数<input data-step-field="repeat" type="number" min="1" max="100" step="1"></label></div>
+ <button type="button" data-remove-step>删除此步骤</button></fieldset></section>
+ <details class="ip-classic-settings"><summary>高级设置与预设</summary><p data-live-settings class="ip-muted" hidden>播放时可改悬停、按下和点击反馈。停止后可改入场和循环动效。</p><label>对象类型<select data-field="role"><option value="decoration">装饰</option><option value="button">按钮</option><option value="control">控件</option></select></label><label>入场<select data-field="enter"><option value="none">无</option><option value="fade">淡入</option><option value="rise">上浮淡入</option><option value="pop">轻微缩放淡入</option></select></label><label>持续动效<select data-field="idle"><option value="none">无</option><option value="float">轻微浮动</option><option value="breathe">轻微呼吸</option><option value="pulse">柔和明暗</option><option value="sway">绕转轴摆动</option><option value="cloth">披风柔摆（固定连接侧）</option><option value="torso">上身呼吸（固定腰线）</option><option value="hem">袍摆跟随（固定上沿）</option><option value="track" disabled>网格关键帧</option></select></label><div data-sway-settings hidden><div class="ip-numbers"><label>转轴 X<input data-field="pivotX" type="number" min="0" max="1" step=".01"></label><label>转轴 Y<input data-field="pivotY" type="number" min="0" max="1" step=".01"></label></div><div class="ip-numbers"><label>摆幅 °<input data-field="swayDegrees" type="number" min="0" max="30" step=".5"></label><label>循环时长 ms<input data-field="idlePeriod" type="number" min="400" max="12000" step="100"></label></div></div><label>悬停<select data-field="hover"><option value="none">无</option><option value="glow">高亮</option><option value="lift">轻微抬起</option></select></label><label>按下<select data-field="press"><option value="none">无</option><option value="scale">缩小回弹</option></select></label><label>点击动作<select data-field="action"><option value="none">仅动效</option><option value="feedback">显示点击反馈</option><option value="toggle">切换选中状态</option></select></label><label>反馈文案<textarea data-field="message" rows="4" maxlength="1200"></textarea></label><div class="ip-numbers"><label>入场时长 ms<input data-field="duration" type="number" min="100" max="5000" step="50"></label><label>延迟 ms<input data-field="delay" type="number" min="0" max="5000" step="50"></label></div></details></div><p class="ip-muted ip-save-hint"></p></aside><aside class="ip-chat" aria-label="交互 AI 助手"><header><strong>✦ AI 助手</strong><button hidden data-new-chat>新对话</button></header><div class="ip-chat-progress" data-chat-progress></div><div class="ip-chat-body"><div data-ai-history role="log" aria-label="交互对话"></div><section data-ai-proposal aria-label="交互分析建议" hidden></section></div><div class="ip-chat-compose"><div data-ai-review-actions hidden><button data-ai-confirm class="primary">确认并制作</button><button data-ai-discard>放弃建议</button></div><label class="ip-ai-scope"><input type="checkbox" data-ai-scope><span data-ai-target>整页分析</span></label><label class="ip-ai-input-label" for="ip-ai-request">交互需求</label><textarea id="ip-ai-request" rows="3" maxlength="3000" placeholder="说说你想怎么调整排版、交互或动效…"></textarea><div><button data-chat-cancel hidden>停止</button><button data-ai-apply class="primary">发送</button></div></div></aside></div>`;document.querySelector('.workspace').after(root);
  const style=document.createElement('style');style.textContent=runtimeCSS;document.head.append(style);
  const exportButton=root.querySelector('[data-export]');
  exportButton.id='interaction-export';exportButton.type='button';exportButton.textContent='导出';exportButton.title='导出可运行网页';
@@ -948,6 +1150,7 @@
  q('[data-sound-panel]').addEventListener('keydown',e=>{if(e.key==='Escape'&&!audioMenu.hidden){e.stopPropagation();openAudioMenu(false);audioSettings.focus()}});
  let owner=null,plan=null,selectedId=null,runtime=null,running=false,paused=false,analyzing=false,revision=0,currentSignature='',stale=false,creating=false,editingSettings=false;
  let timelineOpen=false,frameIndex=0,meshVertex=-1,meshDrag=null,playbackTime=0;
+ let stepOwner=null,stepObject=null,stepIndex=0;
  let proposal=null,renderedProposal=null,applyingProposal=false;
  const isInteraction=doc=>ShijieProjectCodec.isInteraction(doc);
  const startupMode=new URLSearchParams(location.search).get('workspace');
@@ -984,9 +1187,48 @@
  }
  function stopRuntime(){runtime?.destroy();runtime=null}
  function timelineBehavior(){return plan?.behaviors.find(b=>b.id===selectedId&&b.idle==='track')}
- function settingLocked(field){return analyzing||stale||(running&&!liveFields.has(field))}
+ function settingLocked(field){
+  if(analyzing||stale||(running&&!liveFields.has(field)))return true;
+  const behavior=plan?.behaviors.find(b=>b.id===selectedId);
+  if(!behavior)return true;
+  const slot=plan.characterSelect?.slots.some(s=>s.portraitId===behavior.targetIds[0]);
+  if(field==='action'&&slot)return true;
+  if(field==='message')return slot||behavior.action!=='feedback';
+  if(field==='role')return behavior.targetIds.some(id=>rosterNodes(owner).some(node=>node.id===id));
+  return false;
+ }
+ let pendingField=null;
+ function flushField(){
+  const edit=pendingField;
+  if(!edit)return;
+  pendingField=null;
+  if(edit.owner===owner&&edit.object===selectedId&&owner===studio.adapter.get())return edit.commit(edit.value);
+ }
+ function bindEditableField(el,commit){
+  const read=()=>el.type==='number'?el.valueAsNumber:el.value;
+  const remember=()=>{pendingField={el,commit,owner,object:selectedId,value:read()}};
+  const finish=()=>{
+   if(pendingField?.el===el)return flushField();
+   return commit(read());
+  };
+  el.addEventListener('input',remember);
+  el.addEventListener('change',finish);
+  el.addEventListener('blur',finish);
+  el.addEventListener('keydown',event=>{
+   if(event.isComposing)return;
+   if(event.key==='Tab'){finish();return}
+   if(event.key==='Enter'&&el.type==='number'){event.preventDefault();finish();el.blur()}
+  });
+ }
+ document.addEventListener('pointerdown',event=>{
+  if(!root.hidden&&pendingField&&event.target!==pendingField.el)flushField();
+ },true);
+ api.flushFields=()=>{if(!root.hidden)return flushField()};
  function syncControls(){q('[data-cancel-analysis]').hidden=!analyzing;const available=isInteraction(owner)&&visibleNodes(owner).length>0;
  const target=!stale&&plan?.behaviors.find(b=>b.id===selectedId),scope=q('[data-ai-scope]');
+ const lockSteps=!target||settingLocked('steps')||applyingProposal||editingSettings;
+ q('[data-add-step]').disabled=lockSteps||(target.steps?.length||0)>=64;
+ q('[data-step-editor]').disabled=lockSteps;
  scope.disabled=analyzing||applyingProposal||!target;
  if(!target)scope.checked=false;
  q('[data-ai-target]').textContent=scope.checked?'只改 '+target.label:'整页分析';
@@ -1003,7 +1245,52 @@
  const picker=q('[data-bind-layers]');picker.disabled=analyzing||running||stale||!available;
  q('[data-add-object]').disabled=picker.disabled||!picker.selectedOptions.length}
  function rememberView(){try{sessionStorage.setItem('shijie.interaction.view',JSON.stringify({projectId:owner?._projectId,selectedId}))}catch{}}
- function showSettings(){if(!root.hidden)rememberView();const b=plan?.behaviors.find(b=>b.id===selectedId);q('[data-settings]').hidden=!b;q('[data-selection-empty]').hidden=!!b;if(!b)return;q('[data-label]').textContent=b.label;q('[data-layers]').textContent=b.targetIds.map(id=>owner.nodes.find(n=>n.id===id)?.name||id).join('、');for(const el of root.querySelectorAll('[data-field]'))el.value=b[el.dataset.field]??motionFields[el.dataset.field]?.[2]??'';q('[data-field="idle"] option[value="track"]').disabled=!b.meshTrack;q('[data-field="idle"] option[value="track"]').textContent=b.meshTrack?.vertices?'轮廓骨骼关键帧':'网格关键帧';q('[data-sway-settings]').hidden=!['sway','cloth','torso','hem','track'].includes(b.idle);for(const name of ['pivotX','pivotY','swayDegrees'])q('[data-field="'+name+'"]').closest('label').hidden=b.idle==='track';runtime?.select(b.id);for(const el of root.querySelectorAll('[data-object]'))el.setAttribute('aria-pressed',String(el.dataset.object===b.id));syncControls()}
+ function showSteps(b){
+  const steps=b.steps||[],list=q('[data-step-list]'),editor=q('[data-step-editor]');
+  if(stepOwner!==owner||stepObject!==b.id){stepOwner=owner;stepObject=b.id;stepIndex=0}
+  stepIndex=Math.max(0,Math.min(steps.length-1,stepIndex));
+  const names=new Map(bindableNodes(owner).map(node=>[node.id,node.name||node.id]));
+  while(list.children.length>steps.length)list.lastElementChild.remove();
+  steps.forEach((step,index)=>{
+   let row=list.children[index];
+   if(!row){
+    row=document.createElement('li');const button=document.createElement('button');
+    button.type='button';button.dataset.step=String(index);
+    button.onclick=()=>{const current=plan?.behaviors.find(item=>item.id===selectedId);if(current){stepIndex=index;showSteps(current)}};
+    row.append(button);list.append(row);
+   }
+   const button=row.firstElementChild;
+   button.textContent=(index+1)+'. '+stepLabels.trigger[step.trigger]+' · '+stepLabels.effect[step.effect];
+   button.title=describeStep(step,names.get(step.targetId));
+   button.setAttribute('aria-label',button.textContent+' · '+names.get(step.targetId));
+   button.setAttribute('aria-pressed',String(index===stepIndex));
+  });
+  editor.hidden=!steps.length;
+  if(!steps.length)return;
+  const step=steps[stepIndex],unit=stepUnits[step.effect];
+  q('[data-step-title]').textContent='编辑步骤 '+(stepIndex+1);
+  q('[data-step-axis]').hidden=!directionalSteps.has(step.effect);
+  for(const field of editor.querySelectorAll('[data-step-field]')){
+   const key=field.dataset.stepField;
+   if(key==='targetId')field.replaceChildren(...Array.from(names,([id,name])=>new Option(name,id)));
+   else if(field.tagName==='SELECT'&&!field.options.length)field.replaceChildren(...Object.entries(stepLabels[key]).map(([value,name])=>new Option(name,value)));
+   if(key==='from'||key==='to'){
+    [field.min,field.max]=stepRanges[step.effect];
+    q('[data-step-'+key+']').textContent=(key==='from'?'起始值':'结束值')+(unit?' '+unit:'（0–1）');
+   }
+   field.value=step[key];
+  }
+ }
+ function showSettings(){if(!root.hidden)rememberView();const b=plan?.behaviors.find(b=>b.id===selectedId);q('[data-settings]').hidden=!b;q('[data-selection-empty]').hidden=!!b;if(!b)return;q('[data-label]').textContent=b.label;q('[data-layers]').textContent=b.targetIds.map(id=>owner.nodes.find(n=>n.id===id)?.name||id).join('、');for(const el of root.querySelectorAll('[data-field]')){
+   if(pendingField?.el!==el||pendingField.object!==b.id)el.value=b[el.dataset.field]??motionFields[el.dataset.field]?.[2]??'';
+  }
+  showSteps(b);
+  const images=b.targetIds.filter(id=>owner.nodes.some(n=>n.id===id&&n.type==='image'));
+  const singleImage=images.length===1&&b.targetIds.length===1;
+  const idle=q('[data-field="idle"]');
+  idle.querySelector('[value="cloth"]').disabled=!images.length;
+  for(const name of ['torso','hem'])idle.querySelector('[value="'+name+'"]').disabled=!singleImage;
+  idle.querySelector('[value="track"]').disabled=!singleImage||!b.meshTrack;q('[data-field="idle"] option[value="track"]').textContent=b.meshTrack?.vertices?'轮廓骨骼关键帧':'网格关键帧';q('[data-sway-settings]').hidden=!['sway','cloth','torso','hem','track'].includes(b.idle);for(const name of ['pivotX','pivotY','swayDegrees'])q('[data-field="'+name+'"]').closest('label').hidden=b.idle==='track';runtime?.select(b.id);for(const el of root.querySelectorAll('[data-object]'))el.setAttribute('aria-pressed',String(el.dataset.object===b.id));syncControls()}
  function renderPreview(time=0,selectionSession=null){stopRuntime();playbackTime=time;const stage=q('[data-stage]');stage.replaceChildren();if(!timelineBehavior()||stale)timelineOpen=false;const editing=timelineOpen;const panel=q('[data-keyframe-panel]');panel.hidden=!editing;panel.closest('.ip-preview').classList.toggle('ip-editing-keyframes',editing);if(!owner){stage.hidden=true;syncPlayback();return}stage.hidden=false;stage.style.aspectRatio=owner.width+'/'+owner.height;stage.style.setProperty('--ip-ratio',owner.width/owner.height);const focusId=editing?timelineBehavior().targetIds[0]:null;stage.innerHTML=svgFor(owner,focusId);if(q('[data-reference]').checked){const ref=document.createElement('img');ref.className='ip-reference';ref.src=owner.comparisonSource||owner.source||owner.originalSource;ref.alt='原图半透明对照';stage.append(ref)}if(plan&&!stale)runtime=mountRuntime(stage,plan,Object.fromEntries(plan.behaviors.map(b=>[b.id,bounds(owner,b)])),owner.width,owner.height,{running:running||editing,motion:editing||q('[data-motion]').checked,skipEntrance:editing,isolated:rosterNodes(owner).some(n=>n.id===focusId),focusBehaviorId:editing?timelineBehavior().id:null,previewTime:editing?frameTime(timelineBehavior()):undefined,startTime:time,startPaused:paused,selectionSession,onTime:elapsed=>{if(!paused&&!editing&&runtime?.duration)paintPlayback(runtime.looping?elapsed%runtime.duration:elapsed)},onSelect:selectObject,onAction:notice,onSound:cue=>selectionAudio.play(cue,cue!=='countdown')});runtime?.select(selectedId);if(editing)showFrame();else paintPlayback(time);syncControls()}
  function render(){
  const history=q('[data-ai-history]');
@@ -1014,7 +1301,7 @@
  q('[data-project-name]').textContent=owner?.title||'尚未打开工程';q('[data-empty]').hidden=!!owner;q('[data-count]').textContent=plan?.behaviors.length||0;q('[data-objects]').replaceChildren();const usedIds=new Set(plan?.behaviors.flatMap(b=>b.targetIds)||[]);
  const picker=q('[data-bind-layers]');picker.replaceChildren(...visibleNodes(owner).filter(n=>!usedIds.has(n.id)).map(n=>new Option(n.name||n.id,n.id)));
  for(const b of plan?.behaviors||[]){const button=document.createElement('button');button.type='button';button.dataset.object=b.id;button.setAttribute('aria-pressed',String(selectedId===b.id));const name=document.createElement('strong'),detail=document.createElement('small');name.textContent=b.label;detail.textContent=(b.role==='button'?'按钮':b.role==='control'?'控件':'装饰')+' · '+b.targetIds.length+'层'+(b.idle!=='none'?' · 循环动效':'');button.append(name,detail);button.onclick=()=>selectObject(b.id);q('[data-objects]').append(button)}showSettings();renderPreview();renderProposal();syncControls()}
- async function enter(){if(analyzing||applyingProposal||studio.isBusy()){notice('当前任务尚未结束，请稍后进入。');return}const id=++revision;const nextOwner=studio.adapter.get();if(owner!==nextOwner){proposal=null;q('[data-ai-scope]').checked=false;q('[data-chat-progress]').textContent='';}owner=nextOwner;if(owner&&!isInteraction(owner))splitSource=owner;showInteractionWorkspace();rememberMode(true);running=paused=timelineOpen=false;meshDrag=null;currentSignature=owner?await signature(owner):'';if(id!==revision)return;stale=false;plan=null;try{if(isInteraction(owner)&&owner._interactionProject){plan=validatePlan(owner._interactionProject,owner);stale=owner._interactionProject.sourceSignature!==currentSignature}}catch(e){notice('已有交互方案需重新分析：'+e.message)}let savedView;try{savedView=JSON.parse(sessionStorage.getItem('shijie.interaction.view')||'null')}catch{}selectedId=plan?.behaviors.find(b=>b.id===savedView?.selectedId)?.id||plan?.behaviors[0]?.id||null;rememberView();render();notice(!owner?'可从顶部打开已有交互工程。':stale?'图层内容已改变，请重新分析交互；已有方案保留。':plan?'已载入交互方案，点击运行即可体验。':isInteraction(owner)?'可以手动绑定图层，或让 AI 分析并制作。':'请先从当前拆图新建独立的交互工程。')}
+ async function enter(){if(analyzing||applyingProposal||studio.isBusy()){notice('当前任务尚未结束，请稍后进入。');return}const id=++revision;const nextOwner=studio.adapter.get();if(owner!==nextOwner){proposal=null;q('[data-ai-scope]').checked=false;q('[data-chat-progress]').textContent='';}owner=nextOwner;if(owner&&!isInteraction(owner))splitSource=owner;showInteractionWorkspace();rememberMode(true);running=paused=timelineOpen=false;meshDrag=null;currentSignature=owner?await signature(owner):'';if(id!==revision)return;stale=false;plan=null;try{if(isInteraction(owner)&&owner._interactionProject){plan=validatePlan(owner._interactionProject,owner);stale=owner._interactionProject.sourceSignature!==currentSignature}}catch(e){notice('已有交互方案需重新分析：'+e.message)}let savedView;try{savedView=JSON.parse(sessionStorage.getItem('shijie.interaction.view')||'null')}catch{}selectedId=plan?.behaviors.find(b=>b.id===savedView?.selectedId)?.id||plan?.behaviors[0]?.id||null;rememberView();render();notice(!owner?'导入图片或打开交互工程。':stale?'图层内容已改变，请重新分析交互；已有方案保留。':plan?'已载入交互方案，点击运行即可体验。':isInteraction(owner)?'可以手动绑定图层，或让 AI 分析并制作。':'请先从当前拆图新建独立的交互工程。')}
  function leave(){if(analyzing||applyingProposal){notice('当前交互任务尚未完成，请稍后切换。');return false}++revision;proposal=null;q('[data-ai-scope]').checked=false;rememberMode(false);try{sessionStorage.removeItem('shijie.interaction.view')}catch{}stopRuntime();running=paused=timelineOpen=false;meshDrag=null;root.hidden=true;document.body.classList.remove('interaction-mode');document.title='AI拆图助手 · 图片拆分';link.removeAttribute('aria-current');nav.querySelector('[data-mode=image]')?.setAttribute('aria-current','page');return true}
  async function switchMode(toInteraction){
   if(switchingMode||creating||editingSettings||applyingProposal||restoringMode)return;
@@ -1098,6 +1385,10 @@
     append('strong',b.label+(candidate.changed.has(b.id)?' · 建议修改':' · 沿用'),item);
     append('span',b.targetIds.map(id=>names.get(id)).join('、'),item);
     append('span',summarizeBehavior(b),item);
+    if(b.steps?.length){
+     const ordered=append('ol','',item);
+     for(const step of b.steps)append('li',describeStep(step,names.get(step.targetId)),ordered);
+    }
    }
   }
   if(candidate.layout.length){
@@ -1106,7 +1397,7 @@
    for(const x of candidate.layout)append('li',names.get(x.id)+' · X '+x.x+' / Y '+x.y+' · '+x.width+' × '+x.height,list);
   }
   if(candidate.skipped.length)append('p','保留现有绑定，未采用有冲突的分组建议：'+candidate.skipped.join('、'));
-  const used=new Set(candidate.plan.behaviors.flatMap(b=>b.targetIds));
+  const used=new Set(candidate.plan.behaviors.flatMap(b=>[...b.targetIds,...(b.steps||[]).map(step=>step.targetId)]));
   for(const id of [roster?.timerId,...(roster?.players||[]).flatMap(player=>[player.nameId,player.markerId,...player.ribbonIds])])used.add(id);
   const staticNames=[...names].filter(([id])=>!used.has(id)).map(([,name])=>name);
   if(staticNames.length){
@@ -1160,7 +1451,7 @@
    const nodes=bindableNodes(captured).filter(n=>!scope||allowedIds.has(n.id));
    const messages=[];
    if(current){
-    const context=scope?describePlan({behaviors:[scope]}):describePlan(current);
+    const context=scope?describePlan({behaviors:[{...scope,steps:scope.steps?.filter(step=>allowedIds.has(step.targetId))}]}):describePlan(current);
     const parts=context.match(/[\s\S]{1,3600}/g)||[];
     for(const [index,part] of parts.slice(0,6).entries())messages.push({role:'assistant',content:'当前交互配置 '+(index+1)+'/'+Math.min(parts.length,6)+'：'+part});
     if(current.characterSelect&&!scope){
@@ -1205,6 +1496,44 @@
    if(owner!==studio.adapter.get())leave();
   }
  }
+ const imagePicker=document.createElement('input');
+ imagePicker.type='file';imagePicker.accept='image/png,image/jpeg,image/webp';imagePicker.hidden=true;
+ const imageButton=document.createElement('button');
+ imageButton.textContent='导入图片';imageButton.onclick=()=>imagePicker.click();
+ q('[data-create-interaction]').before(imageButton,imagePicker);
+ async function startFromImage(file){
+  if(!file||creating||analyzing||applyingProposal||studio.isBusy())return;
+  const original=studio.adapter.get();
+  creating=true;imageButton.disabled=true;syncControls();
+  try{
+   if(!['image/png','image/jpeg','image/webp'].includes(file.type)||file.size>25*1024*1024)throw Error('请选择 25 MB 以内的 PNG、JPG 或 WebP 图片');
+   const src=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=()=>reject(Error('读取图片失败'));reader.readAsDataURL(file)});
+   const img=new Image();img.src=src;await img.decode();
+   const originalSize={width:img.naturalWidth,height:img.naturalHeight};
+   const longest=Math.max(originalSize.width,originalSize.height);
+   const ratio=longest>6000?Math.min(2048/longest,Math.sqrt(3000000/(originalSize.width*originalSize.height))):1;
+   const width=Math.max(1,Math.round(originalSize.width*ratio)),height=Math.max(1,Math.round(originalSize.height*ratio));
+   let source=src;
+   if(ratio<1){
+    const canvas=document.createElement('canvas');canvas.width=width;canvas.height=height;
+    canvas.getContext('2d').drawImage(img,0,0,width,height);source=canvas.toDataURL('image/png');
+   }
+   const title=file.name.replace(/\.[^.]+$/,'')||'图片动效';
+   const doc=StudioBase.prepareImportedProject({format:'shijie-scene',version:2,title,width,height,source,edges:[],
+    ...(ratio<1?{originalSize,originalSource:src}:{}),
+    nodes:[{id:crypto.randomUUID(),name:'整张图片',type:'image',x:0,y:0,width,height,src:source}]});
+   doc._interactionWorkspace=true;
+   if(original!==studio.adapter.get()||!await studio.confirmDiscard()||original!==studio.adapter.get())return;
+   studio.select([]);await studio.adapter.load(doc);studio.sync(false);await enter();
+   q('#ip-ai-request').focus();
+  }catch(e){notice(e.message)}finally{creating=false;imageButton.disabled=false;syncControls()}
+ }
+ imagePicker.onchange=()=>{const file=imagePicker.files[0];imagePicker.value='';void startFromImage(file)};
+ document.addEventListener('paste',event=>{
+  if(root.hidden||document.querySelector('dialog[open]'))return;
+  const item=Array.from(event.clipboardData?.items||[]).find(item=>item.kind==='file'&&item.type.startsWith('image/'));
+  if(item){event.preventDefault();event.stopPropagation();void startFromImage(item.getAsFile())}
+ },true);
  q('[data-create-interaction]').onclick=async()=>{
   const source=owner;
   if(creating||!source||source!==studio.adapter.get()||isInteraction(source)||studio.isBusy())return;
@@ -1405,17 +1734,17 @@
   q('[data-mesh-angle]').hidden=!track.bones;
   for(const field of root.querySelectorAll('[data-mesh-axis]')){
    const axis=Number(field.dataset.meshAxis);
-   field.value=!track.bones&&axis===2?'':frame[meshVertex*(track.bones?3:2)+axis];
+   if(pendingField?.el!==field)field.value=!track.bones&&axis===2?'':frame[meshVertex*(track.bones?3:2)+axis];
   }
  }
- function pointTrack(track,x,y,angle){
+ function pointTrack(track,x,y){
   const frames=track.frames.slice(),last=frames.length-1;
   const frame=frames[frameIndex].slice();
   const index=meshVertex*(track.bones?3:2);
   const round=(value,limit)=>Math.round(Math.min(limit,Math.max(-limit,value))*10)/10;
   frame[index]=round(x,160);
   frame[index+1]=round(y,160);
-  if(track.bones&&angle!==undefined)frame[index+2]=round(angle,90);
+
   frames[frameIndex]=frame;
   if(frameIndex===0)frames[last]=frame;
   if(frameIndex===last)frames[0]=frame;
@@ -1438,7 +1767,7 @@
    runtime?.updateTrack(behavior.id,behavior.meshTrack);
    showFrame();
    notice(e.message);
-  }finally{editingSettings=false}
+  }finally{editingSettings=false;syncControls()}
  }
  function endMeshDrag(cancel){
   const drag=meshDrag;
@@ -1508,17 +1837,23 @@
  stageForMesh.addEventListener('pointerup',e=>{if(meshDrag?.pointer===e.pointerId)endMeshDrag(false)});
  stageForMesh.addEventListener('pointercancel',e=>{if(meshDrag?.pointer===e.pointerId)endMeshDrag(true)});
  stageForMesh.addEventListener('lostpointercapture',e=>{if(meshDrag?.pointer===e.pointerId)endMeshDrag(true)});
- for(const field of root.querySelectorAll('[data-mesh-axis]'))field.onchange=()=>{
+ for(const field of root.querySelectorAll('[data-mesh-axis]'))bindEditableField(field,value=>{
   const behavior=timelineBehavior();
   if(!behavior||meshVertex<0||!timelineOpen)return;
-  if(!Number.isFinite(field.valueAsNumber)){drawMeshEditor(behavior.meshTrack);return}
+  if(!Number.isFinite(value)){drawMeshEditor(behavior.meshTrack);return}
   const {meshTrack}=behavior,axis=Number(field.dataset.meshAxis);
   const frame=meshTrack.frames[frameIndex],index=meshVertex*(meshTrack.bones?3:2);
   if(axis===2&&!meshTrack.bones)return;
-  const track=pointTrack(meshTrack,axis===0?field.valueAsNumber:frame[index],
-   axis===1?field.valueAsNumber:frame[index+1],axis===2?field.valueAsNumber:undefined);
-  commitMeshTrack(behavior,track);
- };
+  const limit=axis===2?90:160;
+  const offset=Math.max(-limit,Math.min(limit,value));
+  if(frame[index+axis]===offset)return;
+  const frames=meshTrack.frames.slice(),updated=frame.slice();
+  updated[index+axis]=offset;
+  frames[frameIndex]=updated;
+  if(frameIndex===0)frames[frames.length-1]=updated;
+  if(frameIndex===frames.length-1)frames[0]=updated;
+  return commitMeshTrack(behavior,{...meshTrack,frames});
+ });
  new ResizeObserver(()=>{
   const behavior=timelineBehavior();
   if(timelineOpen&&behavior)drawMeshEditor(meshDrag?.draft??behavior.meshTrack);
@@ -1588,34 +1923,61 @@
   if(!event.repeat)togglePlayback();
  },true);
  q('[data-motion]').checked=!matchMedia('(prefers-reduced-motion: reduce)').matches;q('[data-motion]').onchange=()=>renderPreview(playbackTime,runtime?.selectionSession());q('[data-reference]').onchange=()=>{const stage=q('[data-stage]');stage.querySelector('.ip-reference')?.remove();if(q('[data-reference]').checked&&owner){const ref=document.createElement('img');ref.className='ip-reference';ref.src=owner.comparisonSource||owner.source||owner.originalSource;ref.alt='原图半透明对照';stage.append(ref)}};
- async function commitField(el){
-  const field=el.dataset.field,captured=owner;
-  if(settingLocked(field)||editingSettings||!plan||!captured||captured!==studio.adapter.get())return;
+ async function commitField(field,value,label='修改交互设置'){
+  const captured=owner;
+  if(settingLocked(field)||applyingProposal||editingSettings||!plan||!captured||captured!==studio.adapter.get())return;
   editingSettings=true;
   try{
    const next=clone(plan),b=next.behaviors.find(b=>b.id===selectedId);
    if(!b)return;
-   const value=el.type==='number'?el.valueAsNumber:el.value;
    if(value===(b[field]??motionFields[field]?.[2]??''))return;
    b[field]=value;
    const checked=validatePlan(next,captured);
-   await studio.adapter.commit(()=>{captured._interactionProject={...captured._interactionProject,...checked}},'修改交互设置');
+   await studio.adapter.commit(()=>{captured._interactionProject={...captured._interactionProject,...checked}},label);
    if(owner!==captured||studio.adapter.get()!==captured)return;
    plan=checked;
    studio.sync(false);
-   if(running&&liveFields.has(field)){runtime?.updateFeedback(b);showSettings()}
+   if(liveFields.has(field)){runtime?.updateFeedback(b);showSettings()}
    else render();
    notice('交互设置已更新。点击“保存工程”后保留。');
   }catch(e){notice(e.message);showSettings()}
-  finally{editingSettings=false}
+  finally{editingSettings=false;syncControls()}
  }
  for(const el of root.querySelectorAll('[data-field]')){
-  el.addEventListener('change',()=>commitField(el));
-  if(el.type!=='number')continue;
-  el.addEventListener('blur',()=>commitField(el));
-  el.addEventListener('keydown',e=>{
-   if(e.key==='Enter'&&!e.isComposing){e.preventDefault();el.blur()}
-  });
+  if(el.matches('input,textarea'))bindEditableField(el,value=>commitField(el.dataset.field,value));
+  else el.addEventListener('change',()=>commitField(el.dataset.field,el.value));
+ }
+ const initialStepValues={move:[0,24],scale:[1,1.12],rotate:[0,15],opacity:[0,1],blur:[4,0],brightness:[1,1.2],wipe:[0,1],shake:[0,6],bounce:[0,12],glow:[0,8]};
+ q('[data-add-step]').onclick=()=>{
+  const b=plan?.behaviors.find(item=>item.id===selectedId);
+  if(!b||q('[data-add-step]').disabled)return;
+  const steps=b.steps||[];
+  stepIndex=steps.length;
+  const [from,to]=initialStepValues.move;
+  const last=steps.at(-1);
+  const at=last?Math.min(60000,last.at+last.duration*last.repeat):0;
+  const step={targetId:last?.targetId??b.targetIds[0],trigger:last?.trigger??'start',effect:'move',from,to,axis:'x',at,duration:400,easing:'ease-out',repeat:1};
+  return commitField('steps',[...steps,step],'添加动作步骤');
+ };
+ q('[data-remove-step]').onclick=()=>{
+  const b=plan?.behaviors.find(item=>item.id===selectedId);
+  if(!b?.steps?.[stepIndex]||q('[data-step-editor]').disabled)return;
+  return commitField('steps',b.steps.filter((_,index)=>index!==stepIndex),'删除动作步骤');
+ };
+ for(const el of root.querySelectorAll('[data-step-field]')){
+  const edit=value=>{
+   const b=plan?.behaviors.find(item=>item.id===selectedId),key=el.dataset.stepField;
+   const previous=b?.steps?.[stepIndex];
+   if(!previous||previous[key]===value||q('[data-step-editor]').disabled)return;
+   const step={...previous,[key]:value};
+   if(key==='effect'){
+    [step.from,step.to]=initialStepValues[value];
+    if(value==='bounce')step.axis='y';
+   }
+   return commitField('steps',b.steps.map((item,index)=>index===stepIndex?step:item),'修改动作步骤');
+  };
+  if(el.type==='number')bindEditableField(el,edit);
+  else el.addEventListener('change',()=>edit(el.value));
  }
  q('[data-export]').onclick=()=>{if(!plan||stale)return;const blob=new Blob([exportHTML(owner,plan,svgFor(owner),{soundVolume:Number(audioVolume.value)/100,soundEnabled:audioEnabled})],{type:'text/html;charset=utf-8'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=(owner.title||'UI')+'_交互预览.html';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);notice('已导出独立网页，可直接打开运行；原工程未改变。')};
  new MutationObserver(async()=>{if(analyzing||editingSettings||restoringMode)return;const current=studio.adapter.get();if(root.hidden){let view;try{view=JSON.parse(sessionStorage.getItem('shijie.interaction.view')||'null')}catch{}if(current&&view?.projectId===current._projectId)enter().catch(e=>notice(e.message));return}if(owner!==current){if(!current||isInteraction(current))enter().catch(e=>notice(e.message));else leave();return}const saved=owner?._interactionProject;if(saved&&plan&&JSON.stringify(saved.behaviors)!==JSON.stringify(plan.behaviors)){try{plan=validatePlan(saved,owner);render()}catch(e){stale=true;running=false;renderPreview();notice(e.message)}}if(owner&&plan&&!stale){const captured=owner;const sig=await signature(captured);if(owner===captured&&sig!==currentSignature){stale=true;running=false;renderPreview();notice('图层内容已改变，请重新分析交互；现有方案保留。')}}}).observe(document.getElementById('document-title'),{subtree:true,childList:true});

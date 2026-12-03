@@ -25,13 +25,20 @@ class CompleteEntityTests(unittest.TestCase):
   with tempfile.TemporaryDirectory(dir=ROOT/'依赖/运行临时',prefix='entity-regression-') as folder:
    home=Path(folder);materials=home/'project/1_过程/01_素材';structure=home/'project/1_过程/02_结构';materials.mkdir(parents=True);structure.mkdir(parents=True)
    source=home/'原图.png';Image.new('RGB',(100,60),'white').save(source)
+   generated_files=[]
    def generate(prompt,images,target,**kwargs):
     # Deterministic stub only tests file isolation, not visual acceptance.
-    Image.new('RGBA',(16,20),(100 if 'actor-a' in str(target) else 20,30,50,128)).save(target)
-    return {'file':str(target),'actualImageGeneration':False}
+    generated_files.append(target)
+    sprite=Image.new('RGBA',(16,20))
+    sprite.paste((100 if 'actor-a' in str(target) else 20,30,50,255),(2,2,14,18))
+    sprite.save(target)
+    return {'file':str(target),'actualImageGeneration':True}
    results=[]
-   with patch.object(assets.CLIENT,'generate',side_effect=generate):
+   with patch.object(assets.CLIENT,'generate',side_effect=generate), patch('semantic_registration.calibrate_semantic', side_effect=ValueError('离线夹具，无语义匹配')):
     for ident,x in [('actor-a',10),('actor-b',60)]:
      results.append(assets.complete_asset(source,{'id':ident,'name':'人物','x':x,'y':10,'width':20,'height':30,'assetKind':'person','sourceEntityId':ident},materials,structure,lambda:False))
-   files=list(materials.glob('完整_*.png'));self.assertEqual(len(files),2);self.assertNotEqual(results[0]['src'],results[1]['src']);self.assertEqual([n['sourceEntityId'] for n in results],['actor-a','actor-b'])
+   self.assertEqual(len(set(generated_files)),2)
+   self.assertTrue(all(file.is_file() for file in generated_files))
+   self.assertNotEqual(results[0]['src'],results[1]['src'])
+   self.assertEqual([n['sourceEntityId'] for n in results],['actor-a','actor-b'])
 if __name__=='__main__':unittest.main()

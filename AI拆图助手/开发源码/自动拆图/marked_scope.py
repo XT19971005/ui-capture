@@ -3,6 +3,8 @@ import re
 
 
 def bounded(body):
+    if body.get('compactAnalysis'):
+        return True
     messages = body.get('messages') or []
     return bool(body.get('annotations') and messages and messages[-1].get('role') == 'user'
                 and '只处理本次标注的' in messages[-1].get('content', ''))
@@ -36,6 +38,8 @@ def validate(result, body):
     missing = [m for m in marks if m['number'] not in covered]
     if missing:
         result.setdefault('planIssues', []).extend({'index': -1, 'name': f"{m['number']:02d} {m['name']}", 'reason': '本次圈选尚未返回分层方案，未生成'} for m in missing)
+    if body.get('compactAnalysis'):
+        return result
     kinds = {'image': '图片', 'text': '可编辑文字', 'rect': '原生矢量', 'ellipse': '原生矢量', 'path': '原生矢量'}
     lines = [f"{l['name']}（{kinds.get(l.get('layerType', 'image'), '待确认类型')}）：{l.get('instruction', '范围尚未说明')}" + (f"；具体说明：{l['reviewNote']}" if l.get('reviewNote') else '') for l in layers]
     lines.extend(f"{m['number']:02d} {m['name']}：尚未提供方案，未生成。" for m in missing)

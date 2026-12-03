@@ -128,3 +128,21 @@ body.interaction-mode .app-header #interaction-export{width:auto;min-width:64px;
 #interaction-project .ip-controls button{min-height:30px;border-radius:6px}
 #interaction-project .ip-toolbar{height:auto;min-height:42px;gap:8px}
 #interaction-project .ip-chat [data-new-chat]{display:none}
+
+.ip-step-section { display: grid; gap: 8px; margin: 14px 0; }
+.ip-step-heading { display: flex; align-items: center; justify-content: space-between; gap: 5px; }
+#interaction-project .ip-step-heading button, #interaction-project [data-remove-step] { padding: 4px 7px; }
+.ip-step-list { display: grid; gap: 3px; list-style: none; margin: 0; padding: 0; }
+.ip-step-list:empty { display: none; }
+#interaction-project .ip-step-list button { width: 100%; padding: 5px 7px; text-align: left; overflow-wrap: anywhere; }
+#interaction-project .ip-step-list [aria-pressed=true] { background: #393047; border-color: #a58bcf; }
+.ip-step-editor { display: grid; min-width: 0; margin: 0; padding: 6px 8px 8px; gap: 8px; border: 1px solid #454052; border-radius: 6px; }
+.ip-step-editor legend { color: #d1c1e2; padding: 0 4px; font-size: 11px; }
+.ip-step-editor label { margin: 0; gap: 3px; min-width: 0; }
+.ip-step-editor select, .ip-step-editor input { min-width: 0; padding: 5px 3px; }
+.ip-step-pair { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 6px; }
+.ip-step-editor[hidden], .ip-step-editor label[hidden] { display: none; }
+.ip-step-editor:disabled { opacity: .65; }
+#interaction-project [data-remove-step] { justify-self: start; color: #e3b5c7; }
+.ip-classic-settings { margin-top: 14px; border-top: 1px solid #383644; padding-top: 10px; }
+.ip-classic-settings summary { cursor: pointer; color: #c6bbd2; }

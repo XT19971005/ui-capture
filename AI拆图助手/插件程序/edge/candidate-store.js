@@ -43,7 +43,7 @@
   for(const key of omitted)if(Object.hasOwn(current,key))next[key]=clone(current[key]);
   return next;
  }
- async function retain({kind,candidate,before,base,completeSplit=false}){
+ async function retain({kind,candidate,before,base,completeSplit=false,autoSave=true}){
   const studio=window.studio,owner=studio.adapter.get();
   if(owner!==before)throw Error('工程已改变，候选未写入其他工程');
   if(owner&&!owner._projectId)owner._projectId=StudioBase.id();
@@ -56,15 +56,24 @@
    record.projectId=doc._projectId;record.baseHash=await signature(doc);blankDrafts.set(record.id,doc);return record;
   }
   record.projectId=owner._projectId;owner._assistantCandidates=[...records(owner),record];
-  try{await studio.saveCheckpoint('生成候选完成')}catch(e){e.record=record;throw e}render();return record;
+  try{if(autoSave)await studio.saveGenerated(owner);await studio.saveCheckpoint('生成候选完成')}catch(e){e.record=record;render();throw e}render();return record;
  }
- async function remove(id){const studio=window.studio,doc=studio.adapter.get();if(!doc)return;doc._assistantCandidates=records(doc).filter(r=>r.id!==id);await studio.saveCheckpoint('放弃候选');render()}
+ function sameProject(live,owner){return !!live&&!!owner&&(live===owner||!!owner._projectId&&live._projectId===owner._projectId)}
+ async function remove(id,owner=window.studio.adapter.get()){
+  const studio=window.studio,live=studio.adapter.get();
+  if(!sameProject(live,owner)||!records(live).some(record=>record.id===id))return;
+  if(applyingRecord)throw Error('请等待候选应用完成');
+  live._assistantCandidates=live._assistantCandidates.filter(record=>record?.id!==id);
+  render();
+  ShijieCanvasComparison.closeIfStale?.();
+  await studio.saveCheckpoint('放弃候选');
+ }
  function render(){
   if(typeof document==='undefined')return;const host=document.getElementById('free-assistant');if(!host)return;
   let shelf=host.querySelector('[data-saved-candidates]');if(!shelf){shelf=document.createElement('section');shelf.dataset.savedCandidates='';shelf.className='saved-candidates';host.querySelector('textarea').before(shelf)}
   const doc=window.studio.adapter.get(),items=records(doc);shelf.hidden=!items.length;
   const key=items.map(r=>r.id).join(',');if(shelf.dataset.key===key)return;shelf.dataset.key=key;shelf.replaceChildren();
-  for(const record of items){const row=document.createElement('div'),label=document.createElement('span');label.textContent=(record.candidate.name||record.candidate.title||'生成结果')+' · 待确认';const view=document.createElement('button');view.type='button';view.textContent='查看候选';view.onclick=()=>preview(record).catch(e=>window.studio.adapter.status(e.message));const discard=document.createElement('button');discard.type='button';discard.textContent='放弃';discard.onclick=()=>remove(record.id).catch(e=>window.studio.adapter.status('保存失败：'+e.message));row.append(label,view,discard);shelf.append(row)}
+  for(const record of items){const row=document.createElement('div'),label=document.createElement('span');label.textContent=(record.candidate.name||record.candidate.title||'生成结果')+' · 待确认';const view=document.createElement('button');view.type='button';view.textContent='查看候选';view.onclick=()=>preview(record).catch(e=>window.studio.adapter.status(e.message));row.append(label,view);shelf.append(row)}
  }
  async function preview(record){
   const studio=window.studio,owner=studio.adapter.get();if(studio.isBusy())throw Error('请等待当前任务结束');
@@ -83,17 +92,18 @@
    after=record.kind==='image'?record.candidate.src:'data:image/svg+xml;charset=utf-8,'+encodeURIComponent(ShijieScene.svg(candidate));
   }
   let applying=false,applied=false;
-  ShijieCanvasComparison.show({before:original,after,isCurrent:()=>studio.adapter.get()===owner,apply:async()=>{
-   if(applying||applied||applyingRecord||studio.isBusy())throw Error(applied?'候选已应用':'候选正在应用中');applying=applyingRecord=true;setBusy(true);studio.sync(false);try{
+  const current=()=>{const live=studio.adapter.get();return sameProject(live,owner)&&records(live).some(item=>item.id===record.id)};
+  ShijieCanvasComparison.show({before:original,after,isCurrent:current,apply:async()=>{
+   if(applying||applied||applyingRecord||studio.isBusy())throw Error(applied?'候选已应用':'候选正在应用中');if(!current())throw Error('候选已不在当前工程中');applying=applyingRecord=true;setBusy(true);studio.sync(false);try{
    const live=studio.adapter.get(),liveHash=await signature(live),candidate=await prepare(record,live);
    if(studio.adapter.get()!==live||await signature(live)!==liveHash)throw Error('工程正在改变，候选仍已保留，请重试应用');
    candidate._projectId=live._projectId;candidate._assistantChat=clone(live._assistantChat);candidate._assistantCandidates=records(live).filter(r=>r.id!==record.id);
    ShijieScene.validate(candidate);
    const rollback=clone(live);try{await studio.adapter.restore(candidate);await studio.adapter.finish(rollback,'应用已保存候选')}catch(error){try{await studio.adapter.restore(rollback)}catch(rollbackError){throw Error(error.message+'；恢复当前工程失败：'+rollbackError.message+'；候选仍保留在保存工程中')}throw error}applied=true;if(record.completeSplit)studio.setInitial(studio.adapter.get(),{completedSplit:true});
-   try{await studio.saveCheckpoint('确认应用候选');studio.adapter.status('候选已应用，可撤销。点击保存工程可保留修改')}catch(e){studio.adapter.status('候选已应用但保存失败：'+e.message+'；请重试保存')}
+   try{const saved=await studio.saveGenerated();studio.adapter.status('候选已应用，可撤销。'+(saved?'已自动保存。':'点击保存工程可保留修改。'))}catch(e){studio.adapter.status('候选已应用但保存失败：'+e.message+'；请重试保存')}
    ShijieCanvasComparison.close();render();
    }finally{applying=applyingRecord=false;setBusy(false);studio.sync(false)}
-  },discard:()=>ShijieCanvasComparison.close()});
+  },discard:()=>remove(record.id,owner).catch(e=>studio.adapter.status(e.message))});
  }
  // Generated rasters always become new root layers; the existing artwork is immutable.
  function appendImages(current,generated,ids,uuid=()=>crypto.randomUUID()){
@@ -108,7 +118,7 @@
   catch(error){try{await retain?.()}catch(saveError){error.message+='；候选保存失败：'+saveError.message+'；结果仍在本页，请重试保存'}throw error}
   try{await save();return {applied:true,saveError:''}}catch(error){return {applied:true,saveError:error.message}}
  }
- async function retry(id){const blank=blankDrafts.get(id);if(blank){return records(blank).find(r=>r.id===id)}await window.studio.saveCheckpoint('重试保存候选');return records(window.studio.adapter.get()).find(r=>r.id===id)}
+ async function retry(id){const blank=blankDrafts.get(id);if(blank){return records(blank).find(r=>r.id===id)}await window.studio.saveGenerated();await window.studio.saveCheckpoint('重试保存候选');return records(window.studio.adapter.get()).find(r=>r.id===id)}
  window.ShijieCandidateStore={appendImages,applyFresh,retain,records,signature,render,preview,remove,retry,savedBase:id=>clone(blankDrafts.get(id))};
  if(typeof document==='undefined')return;
  document.addEventListener('DOMContentLoaded',()=>{const old=updateButtons;updateButtons=function(...args){const result=old.apply(this,args);render();return result};render()},{once:true});

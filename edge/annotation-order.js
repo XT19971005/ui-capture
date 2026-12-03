@@ -12,5 +12,19 @@
  function valid(order,marks,scopeId=null){return order?.version===1&&order.signature===signature(marks,scopeId)}
  function textNumber(layer){if(id(layer?.annotationNumber))return layer.annotationNumber;const m=String(layer?.reviewNote||'').match(/(?:标注\s*[：:]?\s*0*(\d+)|0*(\d+)号)/)||String(layer?.name||'').match(/^\s*0*(\d+)[\s·、._-]/);return m&&id(Number(m[1]||m[2]))?Number(m[1]||m[2]):null}
  function numberForNode(node,task){if(id(node?.annotationNumber))return node.annotationNumber;if(!node)return null;const states=[];for(const owner of [task,task?.base]){if(!owner)continue;states.push(owner._generationStages,...Object.values(owner._generationStagesByType||{}),...Object.values(owner.generationStates||{}));}const state=states.filter(Boolean).find(s=>node._generationTask!=null&&(s.id===node._generationTask||s.groupId===node._generationTask));const layer=state?.plan?.layers?.[node._generationPlanIndex]||((node._generationTask===task?.groupId||node._generationTask===task?.id)?task?.plan?.layers?.[node._generationPlanIndex]:null);return textNumber(layer)??textNumber(node)}
- const api={signature,manifest,parseReply,compare,valid,numberForNode};root.ShijieAnnotationOrder=api;if(typeof module!=='undefined'&&module.exports)module.exports=api;
+ // Only unwrap untouched automatic one-object folders. Custom groups and group references keep their meaning.
+ function unwrapGeneratedSingles(doc){
+  if(!doc.groups?.length)return;
+  const nested=new Set(doc.groups.flatMap(g=>g.children||[]));
+  const nodes=new Map(doc.nodes.map(n=>[n.id,n]));
+  doc.groups=doc.groups.filter(g=>{
+   if(g.children?.length!==1||nested.has(g.id)||Object.keys(g).some(k=>!['id','name','children'].includes(k)))return true;
+   const n=nodes.get(g.children[0]);
+   if(!n?._generationTask||!g.id.startsWith(n._generationTask+'-annotation-group-'))return true;
+   if((doc.edges||[]).some(e=>Object.values(e).includes(g.id)))return true;
+   const stem=name=>String(name||'').replace(/底稿$/,'').trim();
+   return stem(g.name)!==stem(n.name);
+  });
+ }
+ const api={unwrapGeneratedSingles,signature,manifest,parseReply,compare,valid,numberForNode};root.ShijieAnnotationOrder=api;if(typeof module!=='undefined'&&module.exports)module.exports=api;
 })(typeof window!=='undefined'?window:globalThis);

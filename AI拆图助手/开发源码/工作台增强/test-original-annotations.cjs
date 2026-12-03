@@ -39,7 +39,7 @@ test('offscreen contours do not show floating badges just because their bounds c
 test('AI annotation merge preserves old marks and assigns independent unused numbered colors',()=>{const a=api(),s=a.addStroke(a.empty({width:100,height:80},'hash'),'#ffdf24','原笔迹',[[1,2],[3,4]]),before=JSON.stringify(s),r=a.mergeAutoAnnotations(s,[{name:'鱼',points:[[10,10],[40,10],[30,30]]},{name:'杯',points:[[50,20],[70,20],[60,40]]}]);assert.equal(r.added,2);assert.equal(JSON.stringify(r.state.items[0]),JSON.stringify(s.items[0]));assert.equal(r.state.items[1].label,'鱼');assert.equal(r.state.items[1].color,'#ff5c87');assert.notEqual(r.state.items[1].color,r.state.items[2].color);assert.equal(JSON.stringify(r.state.items[1].strokes[0][0]),JSON.stringify(r.state.items[1].strokes[0].at(-1)));assert.equal(JSON.stringify(s),before)});
 test('AI annotation merge rejects degenerate and out of image contours and reports full capacity',()=>{const a=api(),s=a.empty({width:100,height:80},'hash');const r=a.mergeAutoAnnotations(s,[{name:'线',points:[[1,1],[2,2],[3,3]]},{name:'坏',points:[[0,0],[200,0],[10,30]]},{name:'坏',points:[[0,0],[NaN,0],[10,30]]}]);assert.equal(r.added,0);for(let i=0;i<128;i++)s.items.push({color:'#'+(0x100000+i).toString(16),label:'旧',strokes:[]});const full=a.mergeAutoAnnotations(s,[{name:'鱼',points:[[10,10],[30,10],[20,40]]}]);assert.equal(full.added,0);assert.equal(full.capacity,true);assert.equal(full.state.items.length,128)});
 test('AI annotation binding rejects late cancelled edited or switched scope but permits unrelated layers',()=>{const a=api(),owner={_projectId:'p',width:100,height:80,source:'clean',nodes:[]},s=a.empty(owner,'hash'),b={owner,projectId:'p',source:'clean',sourceHash:'hash',layerId:null,signature:JSON.stringify(s),width:100,height:80,cancelled:false};const ctx={owner,state:s,source:'clean',sourceHash:'hash',layerId:null,open:true};assert.equal(a.autoBindingMatches(b,ctx),true);assert.equal(a.autoBindingMatches(b,{...ctx,owner:{...owner,nodes:[{id:'unrelated'}]}}),true);for(const c of [{...ctx,open:false},{...ctx,source:'other'},{...ctx,layerId:'other'},{...ctx,state:{...s,preserve:'改过'}},{...ctx,owner:{...owner,_projectId:'other'}}])assert.equal(a.autoBindingMatches(b,c),false);b.cancelled=true;assert.equal(a.autoBindingMatches(b,ctx),false)});
-test('AI auto annotation request is analysis only and never uses image generation execution',()=>{const a=api(),body=a.autoAnnotationRequest('clean',a.empty({width:100,height:80},'hash'),{});assert.equal(body.annotationOnly,true);assert.equal(body.image,'clean');assert.equal(body.provider,'auto');assert.equal(body.model,'');assert.equal(body.scene.nodes.length,0);assert.equal(body.selectedIds.length,0);assert.equal(body.messages.length,1);assert.equal(body.messages[0].role,'user');const code=fs.readFileSync(path.join(__dirname,'original-annotations.js'),'utf8');assert.equal((code.match(/data-auto-annotate>AI自动标注/g)||[]).length,1);assert.match(code,/ShijieSmartSplit\.assistant\(autoAnnotationRequest/)});
+test('AI auto annotation request is analysis only and never uses image generation execution',()=>{const a=api(),body=a.autoAnnotationRequest('clean',a.empty({width:100,height:80},'hash'),{});assert.equal(body.annotationOnly,true);assert.equal(body.image,'clean');assert.equal(body.provider,'auto');assert.equal(body.model,'');assert.equal(body.scene.nodes.length,0);assert.equal(body.selectedIds.length,0);assert.equal(body.messages.length,1);assert.equal(body.messages[0].role,'user');const code=fs.readFileSync(path.join(__dirname,'original-annotations.js'),'utf8');assert.equal((code.match(/data-auto-annotate>自动标注/g)||[]).length,1);assert.match(code,/ShijieSmartSplit\.assistant\(autoAnnotationRequest/)});
 
 
 test('AI merge enforces global stroke and point limits without dropping old objects',()=>{const a=api(),polygon={name:'对象',points:[[1,1],[20,1],[20,20],[1,20]]};for(const state of [{...a.empty({width:100,height:80},'hash'),items:[{color:'#ffdf24',label:'旧',strokes:Array.from({length:256},()=>[[1,1],[2,2]])}],order:Array(256).fill('#ffdf24')},{...a.empty({width:100,height:80},'hash'),items:[{color:'#ffdf24',label:'旧',strokes:[Array.from({length:12000},()=>[1,1])]}],order:['#ffdf24']}]){const before=JSON.stringify(state),r=a.mergeAutoAnnotations(state,[polygon]);assert.equal(r.added,0);assert.equal(r.capacity,true);assert.equal(JSON.stringify(state),before);assert.equal(JSON.stringify(r.state),before)}});
@@ -48,14 +48,56 @@ test('AI merge uses separate extra colors after palette exhaustion with stable 2
 
 async function annotationUI(){
  const elements=new Map(),created=[];
- class Element{constructor(){this.children=[];this.fields=new Map();this.style={setProperty(){}};this.classList={add(){},remove(){},toggle(){}};this.value='';this.width=100;this.height=80;this.hidden=false;this.dataset={}}set id(v){this._id=v;elements.set(v,this)}get id(){return this._id}append(...nodes){for(const n of nodes){this.children.push(n);n.parentElement=this}}before(node){this.parentElement?.append(node)}closest(){return this}insertBefore(node){this.append(node)}replaceChildren(...nodes){this.children=[];this.append(...nodes)}querySelector(s){if(!this.fields.has(s))this.fields.set(s,new Element());return this.fields.get(s)}setAttribute(){}addEventListener(){}remove(){this.parentElement=null}getBoundingClientRect(){return {left:0,top:0,right:100,bottom:80,width:100,height:80}}getContext(){return new Proxy({},{get:()=>()=>{}})}click(){this.onclick?.()}dispatchEvent(){}focus(){}}
+ class Element {
+  constructor(){
+   this.children=[];this.fields=new Map();this.attributes=new Map();
+   this.style={setProperty(){}};this.classList={add(){},remove(){},toggle(){}};
+   this.value='';this.width=100;this.height=80;this.hidden=false;this.dataset={};
+  }
+  set id(value){this._id=value;elements.set(value,this)}
+  get id(){return this._id}
+  append(...nodes){for(const node of nodes)this.insertBefore(node,null)}
+  before(node){this.parentElement?.insertBefore(node,this)}
+  after(...nodes){
+   const parent=this.parentElement;
+   if(!parent)return;
+   const following=parent.children.slice(parent.children.indexOf(this)+1).find(node=>!nodes.includes(node));
+   for(const node of nodes)parent.insertBefore(node,following);
+  }
+  insertBefore(node,anchor){
+   if(node===anchor)return;
+   node.remove();
+   const index=anchor?this.children.indexOf(anchor):-1;
+   this.children.splice(index<0?this.children.length:index,0,node);node.parentElement=this;
+  }
+  remove(){
+   if(!this.parentElement)return;
+   const siblings=this.parentElement.children;
+   siblings.splice(siblings.indexOf(this),1);this.parentElement=null;
+  }
+  replaceChildren(...nodes){for(const node of [...this.children])node.remove();this.append(...nodes)}
+  querySelector(selector){
+   if(!this.fields.has(selector)){const node=new Element();this.append(node);this.fields.set(selector,node)}
+   return this.fields.get(selector);
+  }
+  closest(){return this}
+  setAttribute(name,value){this.attributes.set(name,String(value))}
+  hasAttribute(name){return this.attributes.has(name)}
+  getAttribute(name){return this.attributes.get(name)??null}
+  addEventListener(){}
+  getBoundingClientRect(){return {left:0,top:0,right:100,bottom:80,width:100,height:80}}
+  getContext(){return new Proxy({},{get:()=>()=>{}})}
+  click(){this.onclick?.()}
+  dispatchEvent(){}
+  focus(){}
+ }
  const el=id=>{if(!elements.has(id)){const e=new Element();e.id=id}return elements.get(id)},body=new Element();
  const document={body,createElement(){const e=new Element();created.push(e);return e},getElementById:el,querySelector(s){if(s.includes('助手模型'))return null;return el(s)},addEventListener(){},activeElement:null};
  let current={_projectId:'p',source:'data:image/png;base64,clean',width:100,height:80,nodes:[]},commits=0,calls=0,resolve;const bodies=[];
  const smart={assistant(body){calls++;bodies.push(body);return new Promise(r=>resolve=r)},cancel(){throw Error('must never cancel another request')}};
  const studio={adapter:{kind:'image',get:()=>current,scale:()=>1,entries:()=>new Map(),commit:async(fn)=>{fn();commits++}},ids:new Set(),isBusy:()=>false,sync(){},overlay(){}};
  const window={studio,ShijieSmartSplit:smart,innerWidth:1200,innerHeight:900,addEventListener(){},dispatchEvent(){}};
- const scope={window,document,structuredClone,setInterval,clearInterval,crypto:require('node:crypto').webcrypto,TextEncoder,ShijieSmartSplit:smart,ResizeObserver:class{observe(){}},MutationObserver:class{observe(){}},Image:class{naturalWidth=100;naturalHeight=80;decode(){return Promise.resolve()}},Event:class{},requestAnimationFrame:()=>1,cancelAnimationFrame(){},updateButtons(){},status(){}};
+ const scope={window,document,innerWidth:window.innerWidth,innerHeight:window.innerHeight,structuredClone,setInterval,clearInterval,crypto:require('node:crypto').webcrypto,TextEncoder,ShijieSmartSplit:smart,ResizeObserver:class{observe(){}},MutationObserver:class{observe(){}},Image:class{naturalWidth=100;naturalHeight=80;decode(){return Promise.resolve()}},Event:class{},requestAnimationFrame:()=>1,cancelAnimationFrame(){},updateButtons(){},status(){}};
  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'original-annotations.js'),'utf8'),scope);await window.ShijieOriginalAnnotations.open();
  const panel=el('original-annotations'),q=s=>panel.querySelector(s),result=()=>({action:'discuss',sourceHash:require('node:crypto').createHash('sha256').update(current.source).digest('hex'),width:100,height:80,annotationObjects:[{name:'鱼',points:[[10,10],[40,10],[20,30]]}]});
  return {window,scope,q,element:el,bodies,result,resolve:value=>resolve(value),get current(){return current},set current(value){current=value},get calls(){return calls},get commits(){return commits}};
@@ -69,7 +111,7 @@ test('AI marks retain loose outside-image outline only when expansion enabled',(
 
 test('detailed UI inventory keeps 128 individually editable numbered objects',()=>{const a=api(),s=a.empty({width:100,height:80},'hash'),objects=Array.from({length:128},(_,i)=>({name:'控件'+i,points:[[1,1],[10,1],[10,10],[1,10]]})),r=a.mergeAutoAnnotations(s,objects);assert.equal(r.added,128);assert.equal(r.state.items.length,128);assert.equal(new Set(r.state.items.map(x=>x.color)).size,128);assert.equal(a.colorNumber(r.state.items[79].color,r.state),80);assert.equal(a.autoAnnotationRequest('clean',s,{}).annotationLimit,128);assert.equal(a.undoStroke(r.state).items.length,127);const scope={window:{},TextEncoder,TextDecoder};vm.runInNewContext(fs.readFileSync(path.join(__dirname,'project-codec.js'),'utf8'),scope);const codec=scope.window.ShijieProjectCodec,doc={width:100,height:80,_sourceAnnotations:r.state},restored=codec.parse(codec.stringify(doc));assert.equal(restored._sourceAnnotations.items.length,128);assert.equal(restored._sourceAnnotations.items[127].label,'控件127');assert.equal(codec.restoreSnapshot(codec.snapshot(doc))._sourceAnnotations.items.length,128)});
 
-test('top annotation action unlocks immediately after stopping an analysis',async()=>{for(const top of [true,false]){const h=await annotationUI(),button=h.element('auto-annotate-primary');const pending=top?button.onclick():h.q('[data-auto-annotate]').onclick();await Promise.resolve();assert.equal(h.calls,1);assert.equal(button.disabled,true);h.q('[data-auto-stop]').onclick();assert.equal(button.disabled,false);assert.equal(button.textContent,'AI自动标注');h.resolve(h.result());await pending;assert.equal(h.commits,0)}});
+test('top annotation action unlocks immediately after stopping an analysis',async()=>{for(const top of [true,false]){const h=await annotationUI(),button=h.element('auto-annotate-primary');const pending=top?button.onclick():h.q('[data-auto-annotate]').onclick();await Promise.resolve();assert.equal(h.calls,1);assert.equal(button.disabled,true);h.q('[data-auto-stop]').onclick();assert.equal(button.disabled,false);assert.equal(button.textContent,'自动标注');h.resolve(h.result());await pending;assert.equal(h.commits,0)}});
 
 test('hover targets nearest actual line within screen pixels, never polygon interiors',()=>{const a=api(),s={width:300,height:200,items:[{color:'#ffdf24',strokes:[[[0,0],[100,0],[100,100],[0,100],[0,0]],[[150,0],[200,0]]]}, {color:'#ff5c87',strokes:[[[0,10],[100,10]]]}]};assert.equal(a.hoverStroke(s,[50,50],1,1),null);assert.deepEqual(JSON.parse(JSON.stringify(a.hoverStroke(s,[50,2],1,1))),{color:'#ffdf24',index:0});assert.deepEqual(JSON.parse(JSON.stringify(a.hoverStroke(s,[175,1],1,1))),{color:'#ffdf24',index:1});assert.deepEqual(JSON.parse(JSON.stringify(a.hoverStroke(s,[50,9],1,1))),{color:'#ff5c87',index:0});assert.equal(a.hoverStroke(s,[50,-4],2,2),null);assert.ok(a.hoverStroke(s,[50,-10],.5,.5));assert.equal(a.hoverStroke(s,[50,-20],1,.5),null)});
 test('hover preview isolates one same-color instance and preserves numbering and metadata',()=>{const a=api(),s={items:[{color:'#aa1122',label:'同款',strokes:[[[1,1],[2,2]],[[4,4],[5,5]]]},{color:'#bb2233',label:'其它',strokes:[[[9,9],[10,10]]]}]},before=JSON.stringify(s),v=a.hoverState(s,{color:'#aa1122',index:1});assert.equal(v.items[0].strokes.length,1);assert.equal(v.items[0].strokes[0],s.items[0].strokes[1]);assert.equal(v.items[1].strokes.length,0);assert.equal(a.colorNumber('#aa1122',v),a.colorNumber('#aa1122',s));assert.equal(JSON.stringify(s),before);assert.equal(a.hoverState(s,null),s)});
@@ -77,7 +119,7 @@ test('hover preview isolates one same-color instance and preserves numbering and
  test('annotation view state restores only its matching project and stays independent',()=>{const a=api(),state={version:1,projectId:'p',open:true,color:'#ff5c87',mode:'lasso',sections:[true,false]};assert.equal(a.annotationUiState(state,'other'),null);const restored=a.annotationUiState(state,'p');assert.equal(restored.mode,'pen');assert.equal(a.annotationUiState({...state,mode:'ellipse'},'p').mode,'pen');assert.equal(a.annotationUiState({...state,mode:'rect'},'p').mode,'rect');restored.sections[0]=false;assert.equal(state.sections[0],true)});
  test('all preset annotation numbers have readable black or white text',()=>{const a=api(),luminance=h=>{const c=[1,3,5].map(i=>parseInt(h.slice(i,i+2),16)/255).map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4);return c[0]*.2126+c[1]*.7152+c[2]*.0722};for(const [color] of a.palette){const x=luminance(color),y=luminance(a.colorInk(color));assert.ok((Math.max(x,y)+.05)/(Math.min(x,y)+.05)>=4.5,color)}});
 
- test('auto marking identifies its running state in the primary and inspector buttons',async()=>{const h=await annotationUI(),pending=h.q('[data-auto-annotate]').onclick();assert.equal(h.q('[data-auto-annotate]').textContent,'标记中…');assert.equal(h.element('original-annotations-toggle').textContent,'标记中…');h.q('[data-auto-stop]').onclick();h.resolve(h.result());await pending;assert.equal(h.element('original-annotations-toggle').textContent,'原画标注');assert.equal(h.q('[data-auto-annotate]').textContent,'AI自动标注')});
+ test('auto marking identifies its running state in the primary and inspector buttons',async()=>{const h=await annotationUI(),pending=h.q('[data-auto-annotate]').onclick();assert.equal(h.q('[data-auto-annotate]').textContent,'标记中…');assert.equal(h.element('original-annotations-toggle').textContent,'标记中…');h.q('[data-auto-stop]').onclick();h.resolve(h.result());await pending;assert.equal(h.element('original-annotations-toggle').textContent,'原画标注');assert.equal(h.q('[data-auto-annotate]').textContent,'自动标注')});
 
  test('annotation pan follows pointer distance without changing its starting geometry',()=>{const a=api(),start={x:500,y:460,left:279,top:125},before=JSON.stringify(start),p=a.panPosition(start,{x:600,y:410});assert.equal(p.left,179);assert.equal(p.top,175);assert.equal(JSON.stringify(start),before)});
  test('annotation weights are thin medium thick with a safe default',()=>{const a=api();assert.equal(a.strokeWeight('1'),1);assert.equal(a.strokeWeight('2'),2);assert.equal(a.strokeWeight('4'),4);assert.equal(a.strokeWeight('bad'),2);assert.equal(a.strokeWeight(-1),2)});
@@ -102,6 +144,7 @@ test('manual drawing appends 2 px strokes to saved contours and keeps their coor
  marks.items=[{color:'#ffdf24',label:'旧对象',purpose:'keep',strokes:[ellipse,lasso],strokeWidths:[7,4]}];
  marks.order=['#ffdf24','#ffdf24'];doc._sourceAnnotations=structuredClone(marks);h.scope.updateButtons();
  assert.deepEqual(Array.from(h.q('.original-mark-tools').children,b=>b.dataset.tool),['select','pen','rect']);
+ h.q('.original-mark-tools').children.find(b=>b.dataset.tool==='pen').onclick();
  const canvas=h.element('original-annotation-overlay');canvas.setPointerCapture=()=>{};
  const pointer=(x,y)=>({button:0,clientX:x,clientY:y,pointerId:1,preventDefault(){},stopPropagation(){}});
  canvas.onpointerdown(pointer(30,20));canvas.onpointermove(pointer(40,30));canvas.onpointerup(pointer(40,30));await Promise.resolve();

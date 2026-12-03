@@ -30,7 +30,7 @@ def bind_plan(result, body):
         latest = intent(text)
         if latest is not None:
             decision = latest
-        elif re.search(r'(?:只(?:需|用)?|仅)(?:去掉?UI|补[全齐]遮挡)|保[持留]原(?:画布|图)尺寸', text, re.I):
+        elif re.search(r'(?:只要|仅需|只保留|只提取)(?:一张)?背景|(?:去[掉除]|移除|取出).{0,12}UI|(?:只(?:需|用)?|仅)补[全齐]遮挡|保[持留]原(?:画布|图)尺寸', text, re.I):
             decision = False
     if decision is None:
         return

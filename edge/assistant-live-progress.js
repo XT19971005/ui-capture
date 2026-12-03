@@ -1,7 +1,7 @@
-/* Live task presentation only. Never writes project data or starts a task. */
+/* Live progress and the last completed generation timing. */
 (()=>{
  'use strict';
- const labels={review:'校对',annotations:'AI标注',understanding:'AI理解',queued:'等待处理',split:'生成图层',generation:'生成图片',delivery:'接收图层',saving:'整理结果'};
+ const labels={review:'校对',annotations:'AI标注',understanding:'AI理解',revision:'更新方案',queued:'等待处理',split:'生成图层',generation:'生成图片',delivery:'接收图层',saving:'整理结果'};
  const clean=value=>String(value??'').replace(/\s*·\s*已用时.*$/,'').slice(0,500);
  function createState(currentProject){
   const tasks=new Map();let value=null,project=null;
@@ -22,7 +22,7 @@
     const record={projectId:project,source:event.source,taskId,phase:event.phase||(same&&previous.phase)||'understanding',
      startedAt:same?previous.startedAt:(event.startedAt??Date.now()),scope:event.scope??null,
      message:clean(event.message||(same&&previous.message)||''),focus:event.focus||'',running:event.running!==false,
-     objects:(event.objects||(same&&previous.objects)||[]).slice(0,128).map(o=>({number:Number.isInteger(o.number)&&o.number>0?o.number:null,name:clean(o.name).slice(0,100),done:o.done===true})).filter(o=>o.name)};
+     objects:event.source==='annotations'?[]:(event.objects||(same&&previous.objects)||[]).slice(0,128).map(o=>({number:Number.isInteger(o.number)&&o.number>0?o.number:null,name:clean(o.name).slice(0,100),done:o.done===true})).filter(o=>o.name)};
     if(!same)tasks.delete(event.source);
     tasks.set(event.source,record);return select(record);
    },
@@ -41,44 +41,60 @@
   const nodes=doc.nodes||[];return (api.analyzedDisplay?.(doc,state,doc._annotationActiveScope||null)?.items||state.items||[]).filter(i=>i.strokes?.length&&i.purpose!=='remove').map(i=>{const number=api.colorNumber(i.color,state);return {number,name:i.label||'未命名对象',done:nodes.some(n=>n.annotationNumber===number&&n._generationScope===(targetId||'$original')&&!n.pendingGeneration&&!n.versionArchived)}});
  }
  function duration(ms){const n=Math.max(0,Math.floor((Number(ms)||0)/1000));return n>=60?Math.floor(n/60)+'分'+n%60+'秒':n+'秒';}
- // A saved "running" record alone does not prove that the task is still active after a reload.
- const runningRecords=new WeakMap();
- let readProgress=()=>null;
- function footerTiming(doc,splitStarted=null,now=Date.now()){
-  const progress=readProgress(),live=progress?.running&&progress.projectId===(doc?._projectId||'@blank')?progress:null;
-  const running=runningRecords.get(doc);
-  const started=splitStarted??running?.startedAt??live?.startedAt;
-  if(Number.isFinite(started))return {ms:Math.max(0,now-started),running:true};
-  let latest=null;
-  function consider(ms,endedAt){
-   if(!Number.isFinite(ms)||ms<0)return;
-   const date=typeof endedAt==='number'?endedAt:Date.parse(endedAt);
-   const time=Number.isFinite(date)?date:-Infinity;
-   if(!latest||time>=latest.time)latest={ms,time};
+ const timingKey='shijie.last-generation-timing';
+ const generationKinds=new Set(['split','refine','selected','generation']);
+ const milliseconds=value=>Number.isFinite(value)&&value>=0?value:null;
+ function generationTiming(record){
+  if(!generationKinds.has(record?.kind)||!['completed','ended'].includes(record.status))return null;
+  const totalMs=milliseconds(record.totalMs);
+  const endedAt=milliseconds(record.endedAt??(record.startedAt+record.totalMs));
+  if(!totalMs||endedAt===null)return null;
+  return {endedAt,totalMs,understandingMs:milliseconds(record.understandingMs),splitMs:milliseconds(record.splitMs)};
+ }
+ function storedTiming(key){
+  try{
+   const value=JSON.parse(window.localStorage.getItem(key));
+   if(value&&milliseconds(value.endedAt)!==null&&milliseconds(value.totalMs)>0)return value;
+  }catch{}
+  return null;
+ }
+ function saveGenerationTiming(doc,record){
+  const value=generationTiming(record);
+  if(!value)return;
+  const keys=doc._projectId?[timingKey+'.'+doc._projectId,timingKey]:[timingKey];
+  for(const key of keys){
+   if((storedTiming(key)?.endedAt??-1)>value.endedAt)continue;
+   try{window.localStorage.setItem(key,JSON.stringify(value));}catch{}
   }
-  if(progress?.projectId===(doc?._projectId||'@blank')&&progress.source.endsWith('-recovery')&&Number.isFinite(progress.endedAt)){
-   consider(Math.max(0,progress.endedAt-progress.startedAt),progress.endedAt);
-  }
-  const recognition=doc?.recognition;
+ }
+ function footerTiming(doc){
+  if(!doc)return storedTiming(timingKey);
+  const sourceId=doc._generationRecovery?.sourceProjectId||doc._projectId;
+  let latest=sourceId?storedTiming(timingKey+'.'+sourceId):null;
+  function consider(value){if(value&&(!latest||value.endedAt>latest.endedAt))latest=value}
+  const history=Array.isArray(doc._aiTimingHistory)?doc._aiTimingHistory:[];
+  for(const record of history)consider(generationTiming(record));
+  const unfinished=history.filter(r=>generationKinds.has(r.kind)&&!['completed','ended'].includes(r.status));
+
+  const recognition=doc.recognition;
   for(const entry of [...(Array.isArray(recognition?.splitTimings)?recognition.splitTimings:[]),recognition?.timing,recognition?.refineTiming]){
-   if(entry)consider(entry.totalMs??entry.elapsedMs,entry.completedAt);
+   const elapsedMs=milliseconds(entry?.elapsedMs),endedAt=Date.parse(entry?.completedAt);
+   if(elapsedMs===null||!Number.isFinite(endedAt)||!(milliseconds(entry.totalMs)??elapsedMs))continue;
+   // A partial backend receipt can arrive before its enclosing generation is cancelled.
+   if(unfinished.some(r=>Number.isFinite(r.startedAt)&&endedAt>=r.startedAt&&endedAt<=(r.endedAt??Infinity)))continue;
+   const backendDuration=recognition.assistantDirected===true&&entry===recognition.timing;
+   consider({endedAt,totalMs:milliseconds(entry.totalMs)??(backendDuration?null:elapsedMs),understandingMs:milliseconds(entry.understandingMs),splitMs:milliseconds(entry.splitMs)??(backendDuration?elapsedMs:null)});
   }
-  for(const record of Array.isArray(doc?._aiTimingHistory)?doc._aiTimingHistory:[]){
-   if(record&&record.status!=='running')consider(record.totalMs,record.endedAt??(record.startedAt+record.totalMs));
-  }
-  return latest?{ms:latest.ms,running:false}:null;
+  return latest;
  }
  function recordTiming(doc,record){if(!doc||!record?.id||!Number.isFinite(record.totalMs)||record.totalMs<0)return false;doc._aiTimingHistory||=[];const old=doc._aiTimingHistory.find(item=>item.id===record.id);if(old&&old.status!=='running')return false;const next={id:String(record.id),kind:record.kind,startedAt:record.startedAt,endedAt:record.endedAt??null,totalMs:record.totalMs,understandingMs:record.understandingMs??null,splitMs:record.splitMs??null,status:record.status||'ended'};if(old)Object.assign(old,next);else doc._aiTimingHistory.push(next);
-  if(next.status==='running')runningRecords.set(doc,next);
-  else if(runningRecords.get(doc)?.id===next.id)runningRecords.delete(doc);
+  saveGenerationTiming(doc,next);
   return true;}
  function preserveHistory(current,next){if(!current?._projectId||current._projectId!==next?._projectId)return next;const records=new Map((next._aiTimingHistory||[]).map(r=>[r.id,{...r}]));for(const record of current._aiTimingHistory||[]){const old=records.get(record.id);if(!old||old.status==='running'||record.status!=='running')records.set(record.id,{...record});}if(records.size)next._aiTimingHistory=[...records.values()].sort((a,b)=>a.startedAt-b.startedAt);return next;}
  function mount(panel,getDoc){
-  const state=createState(()=>getDoc()?._projectId||'@blank'),card=document.createElement('section'),heading=document.createElement('strong'),detail=document.createElement('p'),list=document.createElement('ul');
-  const objectsPanel=document.createElement('details'),objectsSummary=document.createElement('summary');
-  objectsPanel.append(objectsSummary,list);
+  const state=createState(()=>getDoc()?._projectId||'@blank'),card=document.createElement('section'),heading=document.createElement('strong'),detail=document.createElement('p');
   card.className='assistant-live-progress';card.hidden=true;card.setAttribute('aria-label','AI当前进度');
-  detail.setAttribute('role','status');card.append(heading,detail,objectsPanel);
+  detail.setAttribute('role','status');card.append(heading,detail);
   panel.querySelector('.free-assistant-log').before(card);
 
   const banner=document.createElement('section'), activity=document.createElement('div');
@@ -86,7 +102,8 @@
   banner.className='canvas-task-progress';banner.hidden=true;
   banner.setAttribute('aria-label','当前任务');activity.setAttribute('role','status');
   activity.append(action,stage);banner.append(activity,elapsed);
-  document.getElementById('viewport')?.before(banner);
+  const viewTools=document.querySelector('.toolbar .view-tools');
+  if(viewTools)viewTools.before(banner);else document.getElementById('viewport')?.before(banner);
   function paintBanner(value){
    banner.hidden=!value?.running;
    const job=document.getElementById('image-job'),cancel=document.getElementById('cancel');
@@ -106,14 +123,11 @@
    elapsed.textContent='已用时 '+duration(Date.now()-value.startedAt);
   }
 
-  let rendered='',previousObjects='',previousTask='';
+  let rendered='';
   function paint(){
-   const value=state.sync();window.syncSplitTiming?.();paintBanner(value);card.hidden=!value;
-   if(!value){rendered='';previousTask='';objectsPanel.open=false;return}
-   const sameScope=value.scope===(getDoc()?._annotationActiveScope||null),objects=sameScope?value.objects:[];
-   const taskKey=[value.projectId,value.source,value.taskId,value.startedAt].join('/');
-   if(previousTask!==taskKey){previousTask=taskKey;objectsPanel.open=false}
-   const signature=JSON.stringify(value)+String(sameScope)+String(objectsPanel.open)+(value.running?Math.floor(Date.now()/1000):'');
+   const value=state.sync();window.syncSplitTiming?.();paintBanner(value);card.hidden=!value||value.source==='review';
+   if(card.hidden){rendered='';return}
+   const signature=JSON.stringify([value.source,value.phase,value.message,value.running,value.running?Math.floor((Date.now()-value.startedAt)/1000):null]);
    if(signature===rendered)return;
    rendered=signature;card.dataset.running=String(value.running);
    const isAnnotation=value.source==='annotations';
@@ -122,25 +136,10 @@
    const pending=finished&&value.message.match(/另有(\d+)项待补标/);
    const notes=finished?[(/复核未通过/.test(value.message)?'部分待核对':''),pending?pending[1]+' 项待补标':'',value.message.includes('容量不足')?'部分未加入':''].filter(Boolean):[];
    detail.textContent=finished?['已标注 '+finished[1]+' 个对象',...notes].join(' · '):(value.message||'等待任务回传…')+(value.running?' · '+duration(Date.now()-value.startedAt):'');
-   objectsPanel.hidden=!objects.length;
-   objectsSummary.textContent='查看对象（'+objects.length+'）';
-   if(!objectsPanel.open){previousObjects='';return}
-   const names=sameScope&&!value.running?new Map(annotationItems(getDoc()).map(item=>[item.number,item])):new Map();
-   const rows=objects.map(item=>({...item,...names.get(item.number)})),key=JSON.stringify(rows);
-   if(key===previousObjects)return;
-   previousObjects=key;list.replaceChildren();
-   for(const object of rows){
-    const row=document.createElement('li');row.textContent=(object.number?'标注 '+String(object.number).padStart(2,'0')+' · ':'')+object.name+(object.done?' · 已有结果':'');list.append(row);
-   }
   }
-  readProgress=state.read;
-  objectsPanel.ontoggle=paint;
   setInterval(paint,1000);
   return {update(event){state.update({...event,scope:event.owner?._annotationActiveScope||getDoc()?._annotationActiveScope||null});paint();},finish(source,message,taskId,projectId){
-   const value=state.finish(source,message,taskId,projectId);
-   if(source==='annotations'&&value?.source===source&&value.projectId===getDoc()?._projectId&&value.scope===(getDoc()?._annotationActiveScope||null)){
-    value.objects=annotationItems(getDoc());
-   }
+   state.finish(source,message,taskId,projectId);
    paint();
   },sync:paint,read:state.read};
  }

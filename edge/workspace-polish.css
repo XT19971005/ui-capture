@@ -273,13 +273,6 @@ body.unified-workbench.web-workbench .app-header>#install-browser-extension{grid
 @media(max-width:1250px){body.unified-workbench.web-workbench .app-header.single-module{grid-template-columns:160px minmax(160px,1fr) auto max-content!important;grid-template-areas:"brand modes extension actions" "intake intake intake intake"!important;grid-template-rows:46px 44px!important;height:98px!important;gap:0 8px!important}.web-workbench .editor-layout{height:calc(100dvh - 98px)!important}}
 @media(max-width:780px){body.unified-workbench.web-workbench .app-header.single-module{grid-template-columns:160px minmax(0,1fr)!important;grid-template-areas:"brand modes" "extension actions" "intake intake"!important;grid-template-rows:40px 42px 44px!important;height:134px!important}.web-workbench .editor-layout{height:auto!important}.unified-workbench .header-actions{gap:6px!important}.unified-workbench .project-controls #studio-recovery-state{display:none!important}}
 
-/* Browser extension is the sole web capture entry. */
-body.unified-workbench.web-workbench .app-header.single-module{grid-template-columns:260px 208px minmax(0,1fr) auto max-content!important;grid-template-areas:"brand modes intake extension actions"!important;grid-template-rows:64px!important;height:64px!important;gap:16px!important}
-body.unified-workbench.web-workbench #url-capture-form[hidden]{display:none!important}
-@media(max-width:1500px){body.unified-workbench.web-workbench .app-header.single-module{grid-template-columns:160px 190px minmax(0,1fr) auto max-content!important}}
-@media(min-width:781px){body.unified-workbench.web-workbench .editor-layout{height:calc(100dvh - 64px)!important}}
-@media(max-width:780px){body.unified-workbench.web-workbench .app-header.single-module{grid-template-columns:160px minmax(0,1fr)!important;grid-template-areas:"brand modes" "extension actions"!important;grid-template-rows:40px 42px!important;height:90px!important;gap:0 8px!important}}
-
 /* Installation typography and controls share one size system. */
 .extension-install-panel{font-size:12px;line-height:20px}
 .extension-install-panel :is(p,label,small,.install-browser-note,.install-footnote){font-size:12px!important;line-height:20px}

@@ -28,7 +28,7 @@ class AssistantSplitTests(unittest.TestCase):
    calls.append(node['name']);return {**node,'src':body['image'],'assetReviewStatus':'PASS','provenance':'generated-complete-asset','generationRecord':{'actualImageGeneration':True}}
   with tempfile.TemporaryDirectory() as folder,patch('incremental_assets.extract_once',side_effect=extract):
    result=s.generate(body,Path(folder),lambda:False,lambda *_:None)
-  self.assertEqual(calls,['素材0','素材1','素材2','素材3']);self.assertEqual(len(result['nodes']),100);self.assertEqual(result['_generationStage']['imageRequests'],4)
+  self.assertCountEqual(calls,['素材0','素材1','素材2','素材3']);self.assertEqual(len(result['nodes']),100);self.assertEqual(result['_generationStage']['imageRequests'],4)
   self.assertEqual([n for n in result['nodes'] if n['_generationPlanIndex']>=4],retained)
  def test_image_indices_keep_completed_master_and_retry_only_remaining_instance(self):
   import assistant_split as s
@@ -94,7 +94,7 @@ class AssistantSplitTests(unittest.TestCase):
   def extract(source,node,*args):
    calls.append('asset');return {**node,'src':body['image'],'provenance':'codex-image-generation','generationRecord':{'actualImageGeneration':True}}
   with tempfile.TemporaryDirectory() as folder,patch('image_provider.CLIENT.generate',side_effect=generate),patch('incremental_assets.extract_once',side_effect=extract):result=s.generate(body,Path(folder),lambda:False,lambda *_:None)
-  self.assertEqual(calls,['background','asset']);self.assertEqual([n['assetKind'] for n in result['nodes']],['background','complete-asset']);self.assertEqual(result['source'],body['image'])
+  self.assertCountEqual(calls,['background','asset']);self.assertEqual([n['assetKind'] for n in result['nodes']],['background','complete-asset']);self.assertEqual(result['source'],body['image'])
 
  def test_outside_completion_box_is_normalized_to_visible_reference_not_rejected(self):
   import hashlib,assistant_split as s
@@ -110,13 +110,37 @@ class AssistantSplitTests(unittest.TestCase):
   body=self.body();body['annotations']={'version':1,'width':100,'height':100,'sourceHash':hashlib.sha256(body['image'].encode()).hexdigest(),'allowExpand':True,'items':[]};body['layers'][0]['box']={'x':-500,'y':0,'width':100,'height':100}
   with self.assertRaises(ValueError):s.validate(body)
 
- def test_background_wrong_aspect_is_retained_for_review_without_stretch(self):
+ def test_square_background_returns_original_for_manual_review(self):
+  import os
+  import assistant_split as s
+  body=self.body()
+  body.update(backgroundOnly=True,width=2048,height=983,image=png(Image.new('RGB',(2048,983),'green')))
+  body['layers']=[{'name':'背景','instruction':'移除所有扑克牌，只保留木桌','box':{'x':0,'y':0,'width':2048,'height':983}}]
+  def generate(prompt,images,target,**kw):
+   self.assertIn('2048×983',prompt)
+   self.assertIn('移除所有扑克牌',prompt)
+   screenshot=os.environ.get('SHIJIE_BACKGROUND_REPLAY_SCREENSHOT')
+   if screenshot:
+    with Image.open(screenshot) as im:
+     im.crop((569,171,1576,1178)).convert('RGB').resize((2048,2048)).save(target)
+   else:
+    Image.new('RGB',(2048,2048),'blue').save(target)
+   return {'actualImageGeneration':True}
+  with tempfile.TemporaryDirectory() as folder,patch('image_provider.settings',return_value={'provider':'tygpt'}),patch('image_provider.CLIENT.generate',side_effect=generate) as call:
+   result=s.generate(body,Path(folder),lambda:False,lambda *_:None)
+   self.assertTrue(result['nodes'][0]['positionReviewRequired'])
+   self.assertEqual(result['nodes'][0]['width'],result['nodes'][0]['height'])
+   from image_replace import _image
+   with _image(result['recognition']['backgroundDownloads'][0]['src']) as original:
+    self.assertEqual(original.size,(2048,2048))
+   call.assert_called_once()
+ def test_outpaint_wrong_aspect_is_retained_for_review_without_stretch(self):
   import assistant_split as s
   from image_replace import _image
-  body=self.body();body['backgroundOnly']=True;body['layers']=[{'name':'背景','instruction':'完整背景','box':{'x':0,'y':0,'width':100,'height':100}}]
+  body=self.body();body.update(backgroundOnly=True,outpaint=True);body['layers']=[{'name':'背景','instruction':'完整背景','box':{'x':0,'y':0,'width':100,'height':160}}]
   def generate(prompt,images,target,**kw):Image.new('RGB',(100,150),'blue').save(target);return {'actualImageGeneration':True}
   with tempfile.TemporaryDirectory() as folder,patch('image_provider.CLIENT.generate',side_effect=generate):r=s.generate(body,Path(folder),lambda:False,lambda *_:None)
-  n=r['nodes'][0];self.assertNotIn('_partial',r);self.assertEqual(r['recognition']['reviewStatus'],'NEEDS_REVIEW');self.assertTrue(n['positionReviewRequired']);self.assertAlmostEqual(n['width']/n['height'],2/3)
+  n=r['nodes'][0];self.assertTrue(r['_partial']);self.assertEqual(r['recognition']['reviewStatus'],'NEEDS_REVIEW');self.assertTrue(n['positionReviewRequired']);self.assertAlmostEqual(n['width']/n['height'],2/3)
   with _image(n['src']) as im:self.assertEqual(im.size,(100,150))
  def test_marks_reach_extraction_as_separate_reference_without_changing_source(self):
   import hashlib,assistant_split as s
@@ -151,7 +175,7 @@ class AssistantSplitTests(unittest.TestCase):
    return {**node,'src':body['image'],'provenance':'generated-complete-asset','generationRecord':{'actualImageGeneration':True}}
   with tempfile.TemporaryDirectory() as folder,patch('image_provider.settings',return_value={'provider':'test'}),patch('workflow_assets.complete_asset',side_effect=complete):
    result=s.generate(body,Path(folder),lambda:False,lambda *_:None,on_scene=lambda scene:snapshots.append(copy.deepcopy(scene)))
-  self.assertEqual(calls,['勋章','鱼','特级大师'])
+  self.assertCountEqual(calls,['勋章','鱼','特级大师'])
   self.assertEqual([n['name'] for n in result['nodes']],['鱼','特级大师'])
   self.assertTrue(result['_partial']);self.assertEqual(body,before)
   warnings=result['recognition']['vectorReviewWarnings'];self.assertEqual(len(warnings),1)
@@ -218,7 +242,7 @@ class AssistantSplitTests(unittest.TestCase):
   body=self.body();calls=[];snapshots=[]
   def extract(source,node,*args):
    calls.append(node['name'])
-   if len(calls)==2:raise ValueError('第二层失败')
+   if node['name']=='鱼':raise ValueError('第二层失败')
    return {**node,'src':body['image'],'provenance':'codex-image-generation','generationRecord':{'actualImageGeneration':True}}
   with tempfile.TemporaryDirectory() as folder,patch('incremental_assets.extract_once',side_effect=extract):
    partial=s.generate(body,Path(folder),lambda:False,lambda *_:None,on_scene=snapshots.append)

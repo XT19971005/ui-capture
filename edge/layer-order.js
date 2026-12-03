@@ -7,17 +7,20 @@
  function isReference(doc,node){return node.provenance==='source-reference'||node.type==='image'&&!node._generationTask&&!node.sourceAssetId&&!node.assetKind&&[doc.source,doc.comparisonSource,doc.originalSource].includes(node.src)}
  function eligible(doc=scene){return !!((doc?.comparisonSource||doc?.source||doc?.originalSource)&&doc.nodes?.filter(n=>!n.versionArchived&&!n.pendingGeneration&&!isReference(doc,n)).length>=2)}
  function scope(){
-  const registration=window.ShijieSplitRegistration,studio=window.studio,order=eligible()&&typeof ShijieSmartSplit.repairOrder==='function';
-  if(!scene||!registration)return {order};
+  const registration=window.ShijieSplitRegistration,studio=window.studio;
+  if(!scene)return {};
+  const roots=studio.roots(),mark=window.ShijieOriginalAnnotations?.chatTarget?.();
+  if(!roots.length&&!(mark&&mark.projectId===scene._projectId))return {order:eligible()&&typeof ShijieSmartSplit.repairOrder==='function'};
+  if(!registration)return {reason:'请取消选择后检查全图层序'};
   try{
-   const roots=studio.roots(),ids=registration.calibrationSelection(scene,studio.adapter.leafIds?studio.adapter.leafIds(roots):roots,window.ShijieOriginalAnnotations?.chatTarget?.());
+   const ids=registration.calibrationSelection(scene,studio.adapter.leafIds?studio.adapter.leafIds(roots):roots,mark);
    const image=registration.selectedTarget(scene,ids);
-   if(isReference(scene,image))return {order,reason:'当前选中的是参考原图'};
-   return {order,image};
-  }catch(error){return {order,reason:error.message}}
+   if(isReference(scene,image))return {reason:'当前选中的是参考原图'};
+   return {image};
+  }catch(error){return {reason:error.message}}
  }
  function sync(){const choice=scope();button.disabled=busy||!!active||!!window.ShijieFreeAssistant?.isBusy?.()||!choice.image&&!choice.order;button.textContent=active?'校对中…':'校对';
-  button.title=!scene?'请先打开工程':choice.image?'校对「'+choice.image.name+'」的大小和位置'+(choice.order?'，再检查全图层序':''):choice.order?'只检查全图层序。'+(choice.reason||''):'选择一张已拆出的图片，或打开含多个图层的工程';if(!note)return;
+  button.title=!scene?'请先打开工程':choice.image?'校对「'+choice.image.name+'」的大小和位置':choice.order?'检查全图层序':(choice.reason?choice.reason+'。取消选择后可检查全图层序。':'选择一张已拆出的图片校对大小和位置');if(!note)return;
   const record=scene?.recognition?.orderRepair;
   const details=record?[...(record.notes||[]),...(record.uncertain?.length?['有遮挡关系待校对，已保留未确定部分的顺序。']:[])].join(' ').slice(0,500):'';
   note.textContent=active?(window.ShijieFreeAssistant?.reportProgress?'':active.message):noticeOwner===scene&&noticeText?noticeText:details;
@@ -75,23 +78,17 @@
   const tx={id:++task,startedAt:Date.now(),owner:scene,before:clone(scene),past:undo.slice(),future:redo.slice(),roots:window.studio.roots(),returned:null,committed:null,phase:'size',message:''};
   const current=()=>active===tx&&task===tx.id;
   active=tx;refineBefore=tx.before;setBusy(true);startSplitClock('review');
-  let candidate=tx.before,apply=false,sizeMessage='',orderMessage='',partial=false,review=false;
+  let candidate=tx.before,apply=false,sizeMessage='',orderMessage='',review=false;
   try{
    if(image){
-    stage(tx,'正在校对「'+image.name+'」的大小和位置'+(order?'，随后检查全图层序':'')+'…');
-    try{
-     const result=await window.ShijieSplitRegistration.prepare(tx.before,[image.id]);if(!current())return;
-     if(result.changed){candidate=result.candidate;apply=true}
-     const box=result.newBox;sizeMessage='「'+image.name+'」'+(result.changed?'已对位至 '+Math.round(box.width)+'×'+Math.round(box.height):'大小和位置无需调整');
-    }catch(error){
-     if(!current())return;
-     if(!order||error.name==='AbortError')throw error;
-     partial=true;sizeMessage='大小未校准：'+error.message;
-    }
+    stage(tx,'正在校对「'+image.name+'」的大小和位置…');
+    const result=await window.ShijieSplitRegistration.prepare(tx.before,[image.id]);if(!current())return;
+    if(result.changed){candidate=result.candidate;apply=true}
+    const box=result.newBox;sizeMessage='「'+image.name+'」'+(result.changed?'已对位至 '+Math.round(box.width)+'×'+Math.round(box.height):'大小和位置无需调整');
    }
    if(order){
     if(!current())return;
-    tx.phase='order';stage(tx,(sizeMessage?sizeMessage+'。':reason?'仅校对层序（'+reason.replace(/[。；]$/,'')+'）。':'')+'正在对照原图检查全图层序…');
+    tx.phase='order';stage(tx,'正在对照原图检查全图层序…');
     const input=inCanvasOrder(clone(candidate));
     const returned=tx.returned=await ShijieSmartSplit.repairOrder(input,(value,message)=>{if(current()){$('progress').value=value;if(message)stage(tx,message)}});
     if(!current())return;
@@ -105,7 +102,7 @@
     if(!current())return;ShijieSmartSplit.releaseSession(tx.before);
    }
    const message=[sizeMessage,orderMessage].filter(Boolean).join('；');
-   stopSplitClock('completed');feedback(partial||review?'review':'success',message+(apply?'。可撤销，点击保存工程可保留修改。':'。'));
+   stopSplitClock('completed');feedback(review?'review':'success',message+(apply?'。可撤销，点击保存工程可保留修改。':'。'));
   }catch(error){
    if(current()){
     if(tx.committed&&scene===tx.committed)await restore(tx);

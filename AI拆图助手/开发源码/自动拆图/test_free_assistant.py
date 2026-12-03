@@ -5,45 +5,46 @@ from PIL import Image
 from engine import png
 
 class AutoAnnotationTests(unittest.TestCase):
- def test_empty_review_keeps_single_valid_draft_as_unreviewed(self):
+ def test_ui_annotation_returns_controls_and_one_whole_background(self):
+  import free_assistant as f
+  result={'sceneKind':'ui','objects':[
+   {'name':'价格','box':[10,3,4,2],'shape':'rect','layerType':'text','scope':'foreground'},
+   {'name':'牌桌','box':[1,1,10,10],'shape':'rect','layerType':'image','scope':'background'},
+   {'name':'旧界面牌组','box':[2,2,5,5],'shape':'rect','layerType':'image','scope':'background'},
+  ]}
+  body={**self.body(),'annotationLimit':4}
+  with tempfile.TemporaryDirectory() as folder,patch('assistant_models.analyze',return_value=result) as model:
+   out=f.plan(body,Path(folder),lambda:False,lambda *_:None)
+   model.assert_called_once()
+   self.assertEqual([o['name'] for o in out['annotationObjects']],['价格','整图背景'])
+   self.assertEqual(out['annotationObjects'][1]['points'],[[0,0],[20,0],[20,16],[0,16]])
+   self.assertEqual(out['annotationObjects'][0]['layerType'],'text')
+   self.assertEqual(out['annotationIssues'],[])
+ def test_lightweight_annotation_returns_first_valid_box(self):
   import free_assistant as f
   first={'objects':[{'name':'完整主体','box':[1,1,10,10],'shape':'rect'}]}
-  with tempfile.TemporaryDirectory() as folder,patch('assistant_models.analyze',side_effect=[first,{'objects':[]}]) as model:
+  with tempfile.TemporaryDirectory() as folder,patch('assistant_models.analyze',return_value=first) as model:
    result=f.plan(self.body(),Path(folder),lambda:False,lambda *_:None)
    self.assertEqual(len(result['annotationObjects']),1)
    self.assertEqual(result['annotationObjects'][0]['name'],'完整主体')
-   self.assertIn('待核对',result['annotationObjects'][0]['planNote'])
-   self.assertEqual(model.call_count,2)
- def test_sparse_review_preserves_valid_draft_candidates_with_review_notes(self):
+   self.assertEqual(model.call_count,1)
+   fields=model.call_args.args[2]['properties']['objects']['items']['properties']
+   self.assertEqual(set(fields),{'name','box','shape','layerType','scope'})
+ def test_dense_inventory_returns_all_valid_boxes_in_one_call(self):
   import free_assistant as f,hashlib
   body={**self.body(),'annotationLimit':128}
   body['image']=png(Image.new('RGB',(160,80),'red'));body['scene'].update(width=160,height=80)
   first={'objects':[{'name':'独立控件'+str(i),'box':[i*10+2,10,6,8],'shape':'rect','layerType':'vector','planNote':'纯色底板','reuseKey':'','reuseEvidence':''} for i in range(12)]}
   first_before=copy.deepcopy(first)
-  with tempfile.TemporaryDirectory() as folder,patch('assistant_models.analyze',side_effect=[first,{'objects':[copy.deepcopy(first['objects'][0])]}]) as model:
+  with tempfile.TemporaryDirectory() as folder,patch('assistant_models.analyze',return_value=first) as model:
    result=f.plan(body,Path(folder),lambda:False,lambda *_:None)
    self.assertEqual([o['name'] for o in result['annotationObjects']],['独立控件'+str(i) for i in range(12)])
    self.assertEqual(result['annotationObjects'][0]['points'],[[0,8],[10,8],[10,20],[0,20]])
-   self.assertTrue(all('待核对' in o['planNote'] and '纯色底板' in o['planNote'] for o in result['annotationObjects']))
-   self.assertEqual(result['annotationReviewWarnings'],['独立控件'+str(i) for i in range(12)])
-   self.assertIn('初稿',result['reply']);self.assertIn('待核对',result['reply'])
+   self.assertEqual(result['annotationReviewWarnings'],[])
    self.assertEqual(result['sourceHash'],hashlib.sha256(body['image'].encode()).hexdigest())
    self.assertEqual(result['layers'],[]);self.assertEqual(result['action'],'discuss')
-   self.assertEqual(model.call_count,2);self.assertEqual(first,first_before)
+   self.assertEqual(model.call_count,1);self.assertEqual(first,first_before)
    self.assertEqual(list(Path(folder).iterdir()),[])
- def test_sparse_review_cannot_override_cancellation(self):
-  import free_assistant as f
-  body={**self.body(),'annotationLimit':128}
-  first={'objects':[{'name':'控件'+str(i),'box':[1,1,10,10],'shape':'rect'} for i in range(12)]}
-  stopped=[False]
-  def analyze(*args):
-   if stopped[0]:return {'objects':[]}
-   if analyze.called:stopped[0]=True;return {'objects':[]}
-   analyze.called=True;return first
-  analyze.called=False
-  with tempfile.TemporaryDirectory() as folder,patch('assistant_models.analyze',side_effect=analyze),self.assertRaises(InterruptedError):
-   try:f.plan(body,Path(folder),lambda:stopped[0],lambda *_:None)
-   finally:self.assertEqual(list(Path(folder).iterdir()),[])
  def test_fresh_asset_name_and_auto_apply_instructions_are_distinct_from_project_title(self):
   import free_assistant as f
   body=self.body();body.pop('annotationOnly');body.pop('annotationLimit')
@@ -52,20 +53,6 @@ class AutoAnnotationTests(unittest.TestCase):
    self.assertEqual(f.plan(body,Path(folder),lambda:False,lambda *_:None),expected)
    self.assertIn('generate和extract的name是本次新素材名称',model.call_args.args[0])
    self.assertIn('自动添加为新图层',model.call_args.args[0])
- def test_incomplete_subject_support_keeps_full_bag_and_reports_review_warning(self):
-  from auto_annotations import refine_envelopes
-  objects=[{'name':'完整主体','points':[[0,0],[100,0],[100,80],[0,80]]}]
-  detections={'objects':[{'name':'完整主体','shape':'envelope'}]}
-  with patch('assistant_models.analyze',return_value={'outlines':[{'index':0,'points':[[0,0],[100,0],[50,10]]}]}):
-   result,warnings=refine_envelopes(copy.deepcopy(objects),detections,self.body(),[],[(0,0,1)],100,80,128,False,lambda:False,lambda *_:None)
-   self.assertEqual(result,objects);self.assertEqual(warnings,['完整主体'])
- def test_outer_bag_uses_convex_supports_in_any_order_without_diagonal_cuts(self):
-  from auto_annotations import support_envelope
-  points=[[5,10],[18,2],[30,10],[25,28],[10,28],[12,12],[20,15]]
-  contour=support_envelope(points,40,40,False)
-  self.assertGreater(max(p[1] for p in contour),28);self.assertLess(min(p[0] for p in contour),5)
-  from auto_annotations import validate_objects
-  self.assertEqual(len(validate_objects({'objects':[{'name':'完整主体','points':contour}]},40,40,1)),1)
  def test_crop_coordinates_map_back_once_and_clamped_envelope_stays_valid(self):
   from auto_annotations import box_candidates
   result={'objects':[{'name':'小图标','box':[10,20,20,20],'shape':'rect','imageIndex':1}]}
@@ -77,23 +64,20 @@ class AutoAnnotationTests(unittest.TestCase):
   from auto_annotations import box_candidates
   result={'objects':[{'name':'按钮底板','box':[2,2,10,6],'shape':'rect'},{'name':'按钮文字','box':[2,2,10,6],'shape':'rect'}]}
   self.assertEqual(len(box_candidates(result,20,16,128,False,[(0,0,1)])),2)
- def test_localized_box_review_and_generated_contours_do_not_slice_subject(self):
+ def test_lightweight_boxes_keep_full_subject_and_ellipse(self):
   import free_assistant as f
-  first={'objects':[{'name':'完整战车','box':[2,1,16,14],'shape':'rect'}]}
   reviewed={'objects':[{'name':'完整战车','box':[-1,-1,22,18],'shape':'envelope'},{'name':'次数圆底','box':[2,10,3,3],'shape':'ellipse'}]}
   body={**self.body(),'annotationAllowExpand':True}
-  with tempfile.TemporaryDirectory() as folder,patch('assistant_models.analyze',side_effect=[first,reviewed,{'outlines':[{'index':0,'points':[[-1,-1],[21,-1],[21,17],[-1,17]]}]}]) as model:
+  with tempfile.TemporaryDirectory() as folder,patch('assistant_models.analyze',return_value=reviewed) as model:
    result=f.plan(body,Path(folder),lambda:False,lambda *_:None)
-   self.assertEqual(model.call_count,3);self.assertEqual(len(model.call_args_list[1].args[1]),5)
-   self.assertIn('局部放大复核',model.call_args_list[1].args[0]);self.assertEqual(list(Path(folder).iterdir()),[])
+   model.assert_called_once();self.assertEqual(len(model.call_args.args[1]),1);self.assertEqual(list(Path(folder).iterdir()),[])
    car=result['annotationObjects'][0]['points'];self.assertLess(min(p[0] for p in car),-1);self.assertGreater(max(p[0] for p in car),21)
    self.assertLess(min(p[1] for p in car),-1);self.assertGreater(max(p[1] for p in car),17)
    self.assertGreaterEqual(len(car),4);self.assertEqual(len(result['annotationObjects'][1]['points']),24)
    self.assertEqual(result['action'],'discuss');self.assertEqual(result['layers'],[])
- def test_localized_review_failure_cleans_all_references_and_does_not_return_first_pass(self):
+ def test_annotation_model_failure_cleans_reference(self):
   import free_assistant as f
-  first={'objects':[{'name':'主体','box':[1,1,10,10],'shape':'rect'}]}
-  with tempfile.TemporaryDirectory() as folder,patch('assistant_models.analyze',side_effect=[first,RuntimeError('review failed')]),self.assertRaises(RuntimeError):
+  with tempfile.TemporaryDirectory() as folder,patch('assistant_models.analyze',side_effect=RuntimeError('model failed')),self.assertRaises(RuntimeError):
    try:f.plan(self.body(),Path(folder),lambda:False,lambda *_:None)
    finally:self.assertEqual(list(Path(folder).iterdir()),[])
  def test_detailed_inventory_exceeds_old_caps_and_survives_guide_validation(self):
@@ -107,7 +91,7 @@ class AutoAnnotationTests(unittest.TestCase):
   with tempfile.TemporaryDirectory() as folder,patch('assistant_models.analyze',return_value={'objects':objects}) as model:
    result=f.plan(body,Path(folder),lambda:False,lambda *_:None)
    self.assertEqual(len(result['annotationObjects']),80)
-   for phrase in ('帮助图标','倒计时','数量文字','半透明底板','逐区扫描','不是要求凑满','完整徽章','铆钉','不是独立控件'):self.assertIn(phrase,model.call_args.args[0])
+   for phrase in ('数量文字','逐区扫描','完整徽章','铆钉','不是独立控件'):self.assertIn(phrase,model.call_args.args[0])
   state={'version':1,'width':400,'height':40,'sourceHash':hashlib.sha256(body['image'].encode()).hexdigest(),'items':[{'color':'#%06x'%(i+1),'label':o['name'],'strokes':[o['points']]} for i,o in enumerate(objects)]}
   self.assertEqual(len(validate(state,body['image'],400,40)['items']),80)
  def test_expanded_outline_roundtrips_through_annotation_validation(self):
@@ -120,7 +104,7 @@ class AutoAnnotationTests(unittest.TestCase):
   with tempfile.TemporaryDirectory() as folder,patch('assistant_models.analyze',return_value=output) as model:
    result=f.plan(body,Path(folder),lambda:False,lambda *_:None)
    self.assertEqual(result['annotationObjects'],output['objects'])
-   for phrase in ('宽松包围','不要用最后一条闭合线','不是硬蒙版','底板','负坐标'):self.assertIn(phrase,model.call_args.args[0])
+   for phrase in ('宽松框住','底板','x=-'):self.assertIn(phrase,model.call_args.args[0])
   state={'version':1,'width':20,'height':16,'sourceHash':hashlib.sha256(body['image'].encode()).hexdigest(),'allowExpand':True,'items':[{'color':'#ffdf24','label':'完整战车','strokes':[output['objects'][0]['points']]}]}
   self.assertIsNotNone(validate(state,body['image'],20,16))
   for changed in ({**body,'annotationAllowExpand':False},{**body,'annotationAllowExpand':0}):
@@ -481,25 +465,25 @@ class UiSplitDecisionTests(unittest.TestCase):
  def test_legacy_notes_stay_honest_and_are_not_given_invented_reasons(self):
   from auto_annotations import classification
   self.assertEqual(classification({'planNote':'旧定位待核对'})['planNote'],'旧定位待核对')
- def test_auto_schema_requires_independent_reason_and_preservation_fields(self):
+ def test_auto_schema_requests_only_localization_and_coarse_type(self):
   from auto_annotations import detection_schema
   item=detection_schema(128)['properties']['objects']['items']
-  self.assertTrue(set(['splitReason','keepTogether','separateParts','uncertainty'])<=set(item['required']))
- def test_policy_shared_by_auto_and_manual_analysis_without_extra_model_call(self):
+  self.assertEqual(set(item['required']),{'name','box','shape','layerType','scope'})
+ def test_auto_annotation_defers_detailed_split_policy(self):
   import auto_annotations as a,free_assistant as f
   from ui_split_policy import RULES
   with tempfile.TemporaryDirectory() as folder,patch('assistant_models.analyze',return_value={'objects':[]}) as model:
    result=f.plan(AutoAnnotationTests().body(),Path(folder),lambda:False,lambda *_:None)
    self.assertEqual(model.call_count,1)
-   self.assertIn(RULES,model.call_args.args[0]);self.assertEqual(result['layers'],[])
+   self.assertNotIn(RULES,model.call_args.args[0]);self.assertEqual(result['layers'],[])
   self.assertIn('保留整体',RULES);self.assertIn('按下',RULES)
 
- def test_auto_localization_and_review_keep_decisions_without_third_explanation_request(self):
+ def test_annotation_accepts_existing_model_metadata(self):
   import free_assistant as f
   value={'objects':[{'name':'开始按钮底板','imageIndex':0,'box':[1,1,10,10],'shape':'rect','layerType':'image','planNote':'金属边与渐变','reuseKey':'','reuseEvidence':'','splitReason':'独立按钮底板且有材质','keepTogether':'金边和高光随底板，不拆碎','separateParts':'开始文字另拆，归开始按钮组','uncertainty':'按下状态不可见'}]}
-  with tempfile.TemporaryDirectory() as folder,patch('assistant_models.analyze',side_effect=[value,value]) as model:
+  with tempfile.TemporaryDirectory() as folder,patch('assistant_models.analyze',return_value=value) as model:
    result=f.plan(AutoAnnotationTests().body(),Path(folder),lambda:False,lambda *_:None)
-   self.assertEqual(model.call_count,2)
+   self.assertEqual(model.call_count,1)
    self.assertEqual(len(result['annotationObjects']),1)
    note=result['annotationObjects'][0]['planNote']
    for part in ['拆分原因：','保留整体：','另拆对象：','待确认：']:self.assertIn(part,note)

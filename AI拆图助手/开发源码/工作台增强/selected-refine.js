@@ -114,8 +114,16 @@
     return {before,candidate,roots,record:clone(selectedRecord),hasChanges:!!changedPixels};
    }
    scene=clone(transaction.before);checkpoint(label);scene={...next,_studioStep:{label,time:Date.now()}};refresh();
-   window.studio.select(selectedRecord.entityChanges?.length?selectedRecord.resultSelectedIds:transaction.roots,true);await durable();if(active!==transaction||task!==transaction.id)return;
+   window.studio.select(selectedRecord.entityChanges?.length?selectedRecord.resultSelectedIds:transaction.roots,true);
+   let saveError;
+   try{
+    await durable();
+    if(active!==transaction||task!==transaction.id)return;
+    if(changedPixels)await window.studio.saveGenerated(scene);
+   }catch(error){saveError=error;}
+   if(active!==transaction||task!==transaction.id)return;
    ShijieSmartSplit.releaseSession(transaction.before);stopSplitClock('completed');
+   if(saveError){feedback('save-failure',scope+'修正已保留在页面，可撤销。保存失败：'+saveError.message+'；请重试保存工程。');return true;}
    feedback(completed(selectedRecord)?'success':'review',completed(selectedRecord)?scope+'图层检查并修正完成，其他图层保持。':scope+'图层处理完成，仍有项目需要校对。');return true;
   }catch(e){
    releaseOther(transaction.returned,transaction.before);

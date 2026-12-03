@@ -59,8 +59,20 @@
  view.hidden=true;
  for(const option of view.options){
   const button=document.createElement('button');button.type='button';button.dataset.mode=option.value;
-  button.textContent={design:'拆分结果',source:'原图',overlay:'叠加 50%'}[option.value];
-  button.onclick=()=>{if(document.body.classList.contains('original-mark-active')&&option.value!=='source')window.ShijieOriginalAnnotations?.close();view.value=option.value;view.dispatchEvent(new Event('change'))};
+  button.textContent={design:'结果',source:'原图',overlay:'叠加 50%'}[option.value];
+  button.onclick=async()=>{
+   if(document.body.classList.contains('original-mark-active')&&option.value!=='source')window.ShijieOriginalAnnotations?.close();
+   if(option.value==='design'&&scene){
+    const refs=scene.nodes.filter(n=>n.type==='image'&&n.visible!==false&&
+     (n.provenance==='source-reference'||(!n._generationTask&&!n.assetKind&&(n.locked||n.name==='导入原图')&&[scene.source,scene.originalSource,scene.comparisonSource].includes(n.src))));
+    if(refs.length){
+     if(window.studio.isBusy()){status('任务完成后可切换至拆分结果');return}
+     try{await window.studio.adapter.commit(()=>{for(const n of refs){n.visible=false;n.hidden=true}},'隐藏参考原图')}
+     catch(e){status(e.message);return}
+    }
+   }
+   view.value=option.value;view.dispatchEvent(new Event('change'));
+  };
   viewModes.append(button);
  }
  function syncViewModes(){
@@ -90,7 +102,7 @@
  if(window.studio?.adapter.kind!=='web')return;
  const byId=id=>document.getElementById(id),studio=window.studio;
  document.body.classList.add('web-workbench');
- byId('empty').querySelector('h1').textContent='从浏览器抓取网页';byId('empty').querySelector('small').textContent='在目标网页点击插件抓取 · 也可从顶部打开工程';
+ byId('empty').querySelector('h1').textContent='从浏览器抓取网页';byId('empty').querySelector('small').textContent='在顶部粘贴网页链接，点击「抓取」';
  const bar=document.querySelector('.studio-bar'),history=document.querySelector('[data-action=history]');
  if(history)document.querySelector('.history-tools').append(history);
  if(bar)bar.hidden=true;
@@ -99,7 +111,7 @@
  byId('clear').textContent='关闭工程';byId('clear').title='关闭当前工程，已保存工程保留';
  const close=byId('clear').onclick;
  byId('clear').onclick=async()=>{if(!current||busy)return;const owned=current;try{await studio.flush({leaving:true});if(current!==owned||busy)return;await close();studio.setInitial(null);studio.sync(false);status('已关闭工程，已保存工程保留')}catch(e){status('关闭工程未完成：'+e.message)}};
- const help=document.createElement('p');help.className='workspace-inspector-help';help.textContent='在目标网页点击浏览器插件抓取，或打开已保存工程。选择图层后可编辑文字、位置和样式。';byId('no-selection').append(help);
+ const help=document.createElement('p');help.className='workspace-inspector-help';help.textContent='在顶部粘贴网址并抓取，或打开已保存工程。选择图层后可编辑文字、位置和样式。';byId('no-selection').append(help);
  const view=document.querySelector('.view-tools'),fit=document.createElement('button');fit.id='fit-selected';fit.textContent='适应所选';fit.title='缩放查看所选图层，不修改设计尺寸';byId('fit-width').after(fit);
  fit.onclick=()=>{if(!current||studio.isBusy())return;const entries=studio.adapter.entries(),box=StudioBase.bounds(studio.roots().map(id=>entries.get(id)).filter(e=>e&&e.visible).map(e=>e.bounds));if(!box)return;const v=byId('preview');zoomMode='custom';scale=Math.min(8,Math.max(.002,Math.min((v.clientWidth-64)/Math.max(1,box.width),(v.clientHeight-64)/Math.max(1,box.height))));applyZoom();v.scrollLeft=origin.x+(box.x+box.width/2)*scale-v.clientWidth/2;v.scrollTop=origin.y+(box.y+box.height/2)*scale-v.clientHeight/2;studio.overlay();status('已适应所选图层；设计尺寸保持')};
  const toggle=document.createElement('button');toggle.id='inspector-toggle';toggle.textContent='设计栏';toggle.setAttribute('aria-controls','design-panel');view.append(toggle);
@@ -298,8 +310,49 @@ document.addEventListener('DOMContentLoaded',()=>{
  byId('save-project').after(exportTab);
  const interactionExport=byId('interaction-export');if(interactionExport)exportTab.after(interactionExport);
  exportTab.setAttribute('aria-haspopup','dialog');
- exportPanel.querySelector('.image-export-form').before(settings);
- settings.querySelector('h3').textContent='背景';
+ const projectActions=document.querySelector('.header-actions');
+ const header=document.querySelector('.app-header'),controls=projectActions.querySelector('.project-controls');
+ const historyButton=document.querySelector('[data-action=history]');
+ controls.append(exportTab,byId('open-project'),byId('save-project'),byId('clear-image'));
+ projectActions.append(historyButton,byId('split-shortcuts'),byId('assistant-model-settings'));
+ historyButton.textContent='历史';historyButton.classList.remove('workspace-icon-button');
+ const saved=byId('studio-recovery-state');if(saved)controls.append(saved);
+ const workflow=document.createElement('div');workflow.className='split-workflow';
+ workflow.setAttribute('role','group');workflow.setAttribute('aria-label','画布操作');
+ workflow.append(byId('original-annotations-toggle'),byId('repair-order'));
+ const toolPanel=document.querySelector('main>.toolbar');toolPanel.classList.add('split-canvas-tools');
+ byId('viewport').after(toolPanel);
+ toolPanel.querySelector('.view-tools').before(byId('order-repair-note'));
+ const viewport=byId('viewport'),navigation=document.createElement('div');
+ navigation.className='split-header-navigation';header.prepend(navigation);
+ const navItems=[header.querySelector('.brand'),header.querySelector('.workspace-switch'),byId('assistant-toggle')].filter(Boolean);
+ toolPanel.after(workflow);
+ function arrangeNavigation(){
+  if(document.body.classList.contains('interaction-mode'))navigation.after(...navItems);
+  else navigation.append(...navItems);
+ }
+ arrangeNavigation();
+ let interactionMode=document.body.classList.contains('interaction-mode');
+ new MutationObserver(()=>{const next=document.body.classList.contains('interaction-mode');if(next!==interactionMode){interactionMode=next;arrangeNavigation()}})
+  .observe(document.body,{attributes:true,attributeFilter:['class']});
+ new ResizeObserver(()=>toolPanel.classList.toggle('compact-progress',viewport.clientWidth<860)).observe(viewport);
+ toolPanel.querySelector('.tools').append(document.querySelector('.document-actions'));
+ exportTab.setAttribute('aria-expanded','false');
+ new MutationObserver(()=>exportTab.setAttribute('aria-expanded',String(!exportPanel.hidden)))
+  .observe(exportPanel,{attributes:true,attributeFilter:['hidden']});
+ const background=settings.querySelector('#background-settings');
+ byId('fit-selected').after(background);settings.remove();
+ background.classList.add('view-background');
+ const icons=[
+  ['[data-tool=select]','选择','m5 3 14 9-7 1.5-3.1 6.8z'],
+  ['[data-tool=hand]','平移','M8 12V6a1.5 1.5 0 0 1 3 0v5-7a1.5 1.5 0 0 1 3 0v7-5a1.5 1.5 0 0 1 3 0v6-3a1.5 1.5 0 0 1 3 0v5c0 4-2 7-6 7h-1c-2 0-3.5-1-5-3l-4-5a1.5 1.5 0 0 1 2-2z'],
+  ['[data-tool=rotate]','旋转','M4 10a8 8 0 1 1 1 7M4 4v6h6'],
+  ['#studio-snap-toggle','吸附','M5 4v8a7 7 0 0 0 14 0V4h-4v8a3 3 0 0 1-6 0V4zM5 8h4m6 0h4']
+ ];
+ for(const [selector,text,path] of icons){
+  const button=toolPanel.querySelector(selector);
+  if(button)button.innerHTML='<svg class="canvas-tool-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="'+path+'"/></svg><span>'+text+'</span>';
+ }
 
  const dismiss=document.createElement('button');
  dismiss.type='button';dismiss.className='split-dismiss';dismiss.textContent='关闭';

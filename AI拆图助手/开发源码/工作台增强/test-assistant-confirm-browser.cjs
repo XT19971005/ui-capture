@@ -1,2 +1,39 @@
-const path=require('path'),assert=require('node:assert/strict');const root=path.resolve(__dirname,'../..');process.env.TEMP=process.env.TMP=path.join(root,'依赖/运行临时');const {chromium}=require(path.join(root,'依赖/构建工具/node_modules/playwright'));
-(async()=>{const b=await chromium.launch({headless:true,executablePath:'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'});try{const p=await b.newPage({viewport:{width:1440,height:900}});await p.goto('http://127.0.0.1:19217/image-editor.html');await p.waitForFunction(()=>window.studio);await p.evaluate(async()=>{await studio.ready;const c=document.createElement('canvas');c.width=c.height=100;const src=c.toDataURL();await studio.adapter.load({format:'shijie-scene',version:2,title:'c8b3dfcbb8d14e59405194023dff5e16',width:100,height:100,source:src,nodes:[{id:'a',name:'火焰',type:'image',src,x:0,y:0,width:100,height:100}],edges:[]});window.requests=[];window.generated=0;ShijieSmartSplit.assistant=async body=>{requests.push(body);return body.messages.at(-1).content.startsWith('确认按')?{reply:'生成火焰',action:'extract',instruction:'仅提取火焰',reference:'original',name:'火焰',targetIds:[],layers:[]}:{reply:'方案：只提取火焰一个透明层，等待确认。',action:'discuss',instruction:'',reference:'original',name:'独立火焰',targetIds:[],layers:[]}};ShijieImageGeneration.generateFromAssistant=async()=>{generated++};StudioBase.library.put=async()=>{throw Error('隔离测试不保存')};});const chat=p.getByRole('textbox',{name:'与AI助手自由对话'});await chat.fill('先检查火焰方案，不生成');await p.getByRole('button',{name:'发送',exact:true}).click();const confirm=p.getByRole('button',{name:'确认并生成',exact:true});await confirm.waitFor({state:'visible',timeout:3000});assert.equal(await p.evaluate(()=>generated),0);assert.equal(await p.evaluate(()=>studio.adapter.get().title),'独立火焰');await p.screenshot({path:path.join(root,'依赖/运行临时/确认并生成检查.png')});await confirm.click();await p.waitForFunction(()=>generated===1);assert.equal(await p.evaluate(()=>requests.length),2);assert.equal(await confirm.isVisible(),false);await chat.fill('再检查方案');await p.getByRole('button',{name:'发送',exact:true}).click();await confirm.waitFor({state:'visible'});await chat.fill('修改要求');assert.equal(await confirm.isVisible(),false);await chat.fill('再次分析');await p.getByRole('button',{name:'发送',exact:true}).click();await confirm.waitFor({state:'visible'});await p.evaluate(()=>studio.adapter.get().nodes[0].name='已改工程');await p.getByRole('button',{name:'确认并生成',exact:true}).click();assert.equal(await p.evaluate(()=>generated),1);console.log('PASS discussion never generates; one-click confirmation; typed edits and changed scene invalidate; no real generation');}finally{await b.close()}})().catch(e=>{console.error(e);process.exitCode=1});
+const path=require('node:path');
+const assert=require('node:assert/strict');
+const root=path.resolve(__dirname,'../..');
+const {chromium}=require(path.join(root,'依赖/构建工具/node_modules/playwright'));
+(async()=>{
+ const b=await chromium.launch({headless:true,executablePath:'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'});
+ try{
+ const p=await b.newPage({viewport:{width:1700,height:950}});
+ await p.route('**/*',route=>route.request().method()==='POST'?route.abort():route.continue());
+ await p.goto('http://127.0.0.1:19217/image-editor.html');
+ await p.waitForFunction(()=>window.studio&&window.ShijieFreeAssistant);
+ await p.evaluate(async()=>{
+  await studio.ready;
+  const canvas=document.createElement('canvas');
+  canvas.width=canvas.height=100;
+  const src=canvas.toDataURL();
+  const doc={format:'shijie-scene',version:2,_projectId:'qa-confirm-only',title:'测试奖励栏',width:100,height:100,source:src,nodes:[],edges:[]};
+  window.plan=['ellipse','image'].map((layerType,index)=>({name:['进度圆点','蓝色缎带'][index],layerType,box:{x:index*20,y:0,width:20,height:20}}));
+  StudioBase.library.put=async()=>({});
+  studio.saveCheckpoint=async()=>({});
+  await studio.adapter.load(doc);studio.select([],false,false);
+  window.requests=[];window.submitted=[];
+  ShijieSmartSplit.assistant=async body=>{requests.push(body);return {action:'split',layers:plan,instruction:'按已分析的标注提取素材',name:doc.title,reply:'已分析奖励栏。',reference:'original',targetIds:[]}};
+  ShijieSmartSplit.assistantSplit=async body=>{submitted.push(body);throw Error('隔离检查，到提交边界结束')};
+ });
+ if(!await p.locator('#free-assistant').isVisible())await p.locator('#assistant-toggle').click();
+ const button=p.locator('#assistant-confirm-generate');assert(!await button.isVisible());
+ await p.getByRole('textbox',{name:'与AI助手自由对话'}).fill('分析标注1的蓝色缎带、金币堆、白色底板和四个圆点');
+ await p.getByRole('button',{name:'发送',exact:true}).click();
+ try{await button.waitFor({state:'visible',timeout:10000})}catch(e){console.log((await p.locator('#free-assistant').innerText()).slice(-1500));throw e}
+ assert.equal(await button.innerText(),'确认生成');
+ assert.equal(await p.evaluate(()=>submitted.length),0);
+ assert(await button.evaluate(b=>b.nextElementSibling.matches('[role=separator]')&&b.getBoundingClientRect().bottom<=document.querySelector('.free-assistant-compose').getBoundingClientRect().top));
+ await button.dblclick({delay:15});
+ await p.waitForFunction(()=>submitted.length>0,null,{timeout:6000});
+ assert.deepEqual(await p.evaluate(()=>[requests.length,submitted.length,submitted[0].stage,submitted[0].layers.length]),[1,1,'all',2]);
+ console.log('PASS one analysis, zero early submissions, one mixed batch on confirmation');
+ }finally{await b.close()}
+})().catch(e=>{console.error(e);process.exitCode=1});
