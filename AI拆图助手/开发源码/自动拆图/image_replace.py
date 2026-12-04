@@ -82,9 +82,13 @@ def _fill_polygon(mask,points,origin):
 
 def validate_replacement(scene,replacement):
  from incremental_assets import effective_locked_ids
- if not isinstance(scene,dict) or not isinstance(scene.get('nodes'),list) or not isinstance(replacement,dict) or set(replacement)-{'targetId','region','selection','prompt','reference','intent','task','annotations'}:raise ValueError('替换参数无效')
+ if not isinstance(scene,dict) or not isinstance(scene.get('nodes'),list) or not isinstance(replacement,dict) or set(replacement)-{'targetId','region','selection','prompt','reference','styleReference','intent','task','annotations'}:raise ValueError('替换参数无效')
  if 'intent' in replacement and replacement['intent']!='generate':raise ValueError('不支持的图片生成意图')
  intent=replacement.get('intent')
+ style=None
+ if 'styleReference' in replacement:
+  if intent!='generate' or replacement.get('task') or replacement.get('annotations'):raise ValueError('风格模板仅适用于独立生图')
+  style=_image(replacement['styleReference'])
  if 'task' in replacement and replacement['task'] not in ('remove','extend-background') and (replacement['task']!='extract' or intent!='generate' or not replacement.get('reference')):raise ValueError('提取独立素材需要专用空白画布和参考图')
  ident=replacement.get('targetId');prompt=replacement.get('prompt','');reference=replacement.get('reference')
  if not isinstance(ident,str) or not ident or len(ident)>160:raise ValueError('请选择一个图片图层')
@@ -118,7 +122,7 @@ def validate_replacement(scene,replacement):
   # existing source layer or partial selection as permission to generate anew.
   synthetic=(scene.get('format')=='shijie-scene' and type(scene.get('version')) is int and scene['version']==2 and scene.get('provenance')=='user-image' and original_import and len(scene['nodes'])==1 and ident=='generated-image' and scene.get('groups')==[] and scene.get('edges')==[] and node.get('provenance')=='imported-source' and not any(k in node for k in ('mask','imageReplacement','generationRecord')) and all(scene.get(k)==node['src'] for k in ('source','originalSource','comparisonSource')) and target.size==(scene.get('width'),scene.get('height')))
   if not synthetic or region is not None or replacement.get('selection') is not None:raise ValueError('独立图片生成只能使用专用空白画布，不能直接改写原图或局部选区')
-  if target.size not in ((1024,1024),(1536,1024),(1024,1536),(2048,1024)):raise ValueError('独立图片生成仅支持 1024×1024、1536×1024 、1024×1536 或 2048×1024 画布')
+  if target.size not in ((1024,1024),(1536,1024),(1024,1536),(2048,1024),(1536,1152),(1152,1536),(1792,1008),(1008,1792),(2016,864)):raise ValueError('该尺寸不在独立图片生成的画幅预设中')
   extrema=target.getextrema()
   if not (extrema[3]==(0,0) or extrema[3]==(255,255) and all(lo==hi for lo,hi in extrema[:3])):raise ValueError('独立图片生成需要完全透明或纯色不透明的空白画布')
  selection,selection_mask=_selection(replacement.get('selection'),region,target.size)
@@ -136,7 +140,7 @@ def validate_replacement(scene,replacement):
    if replacement.get('task')!='extract' or reference is None or reference.get('region') is not None:raise ValueError('原画标注仅用于完整参考图的独立提取')
    validate_annotations(annotations,reference['src'],ref.width,ref.height)
  if replacement.get('task')=='remove' and annotations is None:raise ValueError('标注删除必须提供绑定原图的独立标注')
- return {'annotations':annotations,'node':node,'image':target,'region':region,'selection':selection,'selectionMask':selection_mask,'intent':intent,'task':replacement.get('task'),'prompt':prompt.strip(),'reference':ref,'importedSource':original_import}
+ return {'annotations':annotations,'node':node,'image':target,'region':region,'selection':selection,'selectionMask':selection_mask,'intent':intent,'task':replacement.get('task'),'prompt':prompt.strip(),'reference':ref,'styleReference':style,'importedSource':original_import}
 
 
 def process(source,title,progress,cancelled,original_source=None,on_scene=lambda scene:None,resume_scene=None,replacement=None):
@@ -208,13 +212,15 @@ def _process(source,title,progress,cancelled,original_source,home,resume_scene,r
  context_size=model_image.size;pad_x=pad_y=0
  transparent=transparent_removal or (spec.get('task')!='remove' and model_image.getchannel('A').getextrema()[0]<255)
  canonical_whole=region is None and (model_image.width==model_image.height or model_image.width*2==model_image.height*3 or model_image.width*3==model_image.height*2)
- if not canonical_whole:
+ # Preserve the existing 2:1 compatibility path for models without a 2:1 preset.
+ fresh_canvas=spec['intent']=='generate' and model_image.size!=(2048,1024)
+ if not canonical_whole and not fresh_canvas:
   side=max(context_size);pad_x=(side-context_size[0])//2;pad_y=(side-context_size[1])//2
   canvas=Image.new('RGBA',(side,side),(0,0,0,0) if transparent else (127,127,127,255))
   canvas.paste(model_image,(pad_x,pad_y));model_image=canvas
   if model_region is not None:model_region={**model_region,'x':model_region['x']+pad_x,'y':model_region['y']+pad_y}
  content_box=(pad_x,pad_y,pad_x+context_size[0],pad_y+context_size[1])
- requested_size=(1024,1024) if model_image.width==model_image.height else (1536,1024) if model_image.width>model_image.height else (1024,1536)
+ requested_size=model_image.size if fresh_canvas else (1024,1024) if model_image.width==model_image.height else (1536,1024) if model_image.width>model_image.height else (1024,1536)
  if preserve_identity and spec['reference'] is not None and model_region is not None:
   # The original is stronger evidence than a damaged generated patch. Transparent
   # off-canvas reference pixels retain the existing inferred continuation.
@@ -223,6 +229,8 @@ def _process(source,title,progress,cancelled,original_source,home,resume_scene,r
  source_path=home/'target.png';model_image.save(source_path);images=[source_path]
  if spec['reference'] is not None:
   ref_path=home/'reference.png';spec['reference'].save(ref_path);images.append(ref_path)
+ if spec.get('styleReference') is not None:
+  style_path=home/'style-reference.png';spec['styleReference'].save(style_path);images.append(style_path)
  full_context_index=None
  if preserve_identity and region is not None:
   context_path=home/'complete-context.png';before.save(context_path);images.append(context_path)
@@ -262,7 +270,10 @@ def _process(source,title,progress,cancelled,original_source,home,resume_scene,r
   prompt=COLOR_PRESERVATION+'用户明确要求从第二张参考图片中提取指定物体或部件为独立透明素材。第一张是输出空白画布。严格保持参考中的主体身份、造型、朝向、表情、配色、材质和画风，补全被遮挡的目标部分，去掉其余物体及背景，不创作新角色。完整保留边缘、字形、描边和自带阴影。输出透明PNG，居中放置但不拉伸，尺寸 '+str(requested_size[0])+'×'+str(requested_size[1])+'。用户提取要求：'+spec['prompt']
  elif fresh:
   prompt='用户明确请求从零创作一张全新独立图片。第一张附件是空白画布，仅用于指定输出尺寸和透明背景选项。请按创作描述自由安排主体和构图，充分使用完整画布。'
-  if spec['reference'] is not None:prompt+='第二张附件是用户提供的参考素材；仅参考其主体、风格与细节，创作新的独立素材。'
+  if spec.get('styleReference') is not None:
+   if spec['reference'] is not None:prompt+='第二张附件是用户图片参考，保留其中主体身份、造型与特征。'
+   prompt+=f'第{len(images)}张附件是风格模板，只取画风、材质与光影，不使用其人物或场景内容。'
+  elif spec['reference'] is not None:prompt+='第二张附件是用户提供的参考素材；仅参考其主体、风格与细节，创作新的独立素材。'
   prompt+=f'输出尺寸 {requested_size[0]}×{requested_size[1]}，交付单张完整图片。'
   prompt+=('输出透明背景 PNG，主体之外保持透明通道。' if transparent else '根据创作描述设计完整背景；未指定时使用协调的背景。')
   prompt+='用户创作描述：'+(spec['prompt'] or '参照参考素材创作新图片。')
@@ -272,7 +283,7 @@ def _process(source,title,progress,cancelled,original_source,home,resume_scene,r
   if preserve_identity and spec['reference'] is not None and model_region is not None:prompt+='第一张附件的修复矩形内已放入原图证据：保留目标对象的真实边线和材质，移除其中的背景及其他遮挡对象；原图画幅之外已有的补全部分保持连续。矩形外保持不变。'
   if full_context_index is not None:prompt+=f'第{full_context_index}张附件是同一物体的完整素材参照，尺寸{before.width}×{before.height}，本次修复在该整图的像素范围为'+json.dumps(region,ensure_ascii=False)+'。仅用于理解整体弧度、透视及连续边线；修复处必须与完整形体自然相接。仍然只输出第一张附件的局部画幅，不能输出或重新设计整件素材。'
   prompt+='用户替换描述：'+(spec['prompt'] or '按参考图替换指定对象。')
- if spec['reference'] is not None and spec.get('task')!='extract':
+ if spec['reference'] is not None and spec.get('styleReference') is None and spec.get('task')!='extract':
   from reference_fidelity import REFERENCE_STYLE_PRESERVATION
   prompt+='\n'+REFERENCE_STYLE_PRESERVATION
  if spec.get('annotations'):

@@ -1,3 +1,6 @@
+from functools import lru_cache
+import base64
+from PIL import Image
 from runtime import ROOT, STATE
 import concurrent.futures, copy, io, json, logging, math, os, re, secrets, tempfile, threading, time, uuid
 from session_outputs import SESSIONS,CAPTURES
@@ -53,7 +56,28 @@ def workflow_path(directory, legacy, name):
 def workflow_library():
     directory, legacy = workflow_directories()
     files = sorted({f.name for folder in (directory, legacy) for f in folder.glob('*.workflow.json') if f.is_file() and f.resolve().parent == folder})
-    return jsonify(directory=str(directory), files=files)
+    versions = {}
+    for name in files:
+        try: versions[name] = str(workflow_path(directory, legacy, name).stat().st_mtime_ns)
+        except FileNotFoundError: continue
+    return jsonify(directory=str(directory), files=list(versions), versions=versions)
+
+@lru_cache(maxsize=96)
+def workflow_preview(path, version):
+    with path.open('rb') as stream:
+        nodes = json.load(stream)['nodes']
+    cover = None
+    for node in reversed(nodes):
+        src = node.get('src', '')
+        if not isinstance(src, str) or not src.startswith('data:image/'):
+            continue
+        with Image.open(io.BytesIO(base64.b64decode(src.split(',', 1)[1]))) as image:
+            image.thumbnail((400, 225))
+            output = io.BytesIO()
+            image.convert('RGBA').save(output, 'WEBP', quality=78)
+        cover = 'data:image/webp;base64,' + base64.b64encode(output.getvalue()).decode('ascii')
+        break
+    return dict(count=len(nodes), cover=cover)
 
 @app.get('/saved-projects/workflow-library/<name>')
 def workflow_library_file(name):
@@ -61,6 +85,16 @@ def workflow_library_file(name):
     if not name.endswith('.workflow.json') or Path(name).name != name or (directory / name).resolve().parent != directory:
         return jsonify(error='画布名称无效'), 400
     path = workflow_path(directory, legacy, name)
+    if request.args.get('preview') == '1':
+        if not path.is_file():return jsonify(error='画布文件不存在'), 404
+        return jsonify(workflow_preview(path,path.stat().st_mtime_ns))
+    if request.args.get('document') == 'raw':
+        if not path.is_file():return jsonify(error='画布文件不存在'), 404
+        stream = path.open('rb')
+        response = send_file(stream, mimetype='application/json', max_age=0, conditional=False)
+        response.headers['X-Workflow-Version'] = str(os.fstat(stream.fileno()).st_mtime_ns)
+        response.headers['Access-Control-Expose-Headers'] = 'X-Workflow-Version'
+        return response
     if request.args.get('document') == '1':
         if not path.is_file():return jsonify(error='画布文件不存在'), 404
         with PROJECT_LOCATION_LOCK, path.open('rb') as stream:

@@ -36,7 +36,8 @@
  function undoStroke(state){const n=clone(state),color=n.order?.pop()||n.items.filter(i=>i.strokes.length).at(-1)?.color;if(color){const item=n.items.find(i=>i.color===color);item.strokes.pop();item.strokeWidths?.pop();n.items=n.items.filter(i=>i.strokes.length)}return n}
  function payload(doc,ids=[]){const state=marksFor(doc,ids),src=source(doc,ids),known=hashes.get(src),node=scopeNode(doc,ids);return state?.version===1&&(node||state.width>0&&state.height>0)&&(!known||known===state.sourceHash)&&state.items?.some(i=>i.strokes?.length)?semanticMarks(state):null}
  function semanticMarks(state){const next=clone(state);next.allowExpand=state.allowExpand!==false;for(const item of next.items||[]){const kept=[];item.strokes=(item.strokes||[]).filter((s,i)=>{const keep=s.some(p=>p[0]!==s[0]?.[0]||p[1]!==s[0]?.[1]);if(keep)kept.push(i);return keep});if(item.strokeWidths)item.strokeWidths=kept.map(i=>item.strokeWidths[i]);}next.order=(next.items||[]).flatMap(i=>i.strokes.map(()=>i.color));return next}
- async function verifiedPayload(doc,ids=[]){const state=payload(doc,ids);if(!state)return null;const src=source(doc,ids),hash=[...new Uint8Array(await (window.ShijieSession?.digest?window.ShijieSession:crypto.subtle).digest('SHA-256',new TextEncoder().encode(src)))].map(v=>v.toString(16).padStart(2,'0')).join('');hashes.set(src,hash);while(hashes.size>4)hashes.delete(hashes.keys().next().value);return state.sourceHash===hash?state:null}
+ async function annotationHash(src){return [...new Uint8Array(await (window.ShijieSession?.digest?window.ShijieSession:crypto.subtle).digest('SHA-256',new TextEncoder().encode(src)))].map(v=>v.toString(16).padStart(2,'0')).join('')}
+ async function verifiedPayload(doc,ids=[]){const state=payload(doc,ids);if(!state)return null;const src=source(doc,ids),hash=await annotationHash(src);hashes.set(src,hash);while(hashes.size>4)hashes.delete(hashes.keys().next().value);return state.sourceHash===hash?state:null}
  function restoreState(prior,hash,width,height){return prior?.version===1&&prior.sourceHash===hash&&prior.width===width&&prior.height===height?normalized(prior):empty({width,height},hash)}
  function normalized(state){const n=clone(state);n.allowExpand??=true;n.order||=n.items.flatMap(i=>i.strokes.map(()=>i.color));return n}
  function recolorStroke(state,selected,toColor){
@@ -135,8 +136,8 @@
   for(let i=0;i<4096;i++){const c='#'+((0x427ad1+i*0x9e3779)&0xffffff).toString(16).padStart(6,'0');if(!used.has(c))return c}
   throw Error('暂无可用颜色，请使用自选颜色');
  }
- function createAutoTiming({write,now=()=>Date.now(),schedule=fn=>setInterval(fn,1000),cancel=id=>clearInterval(id)}){
-  const started=now();let phase='正在识别可编辑对象…',finished=false,timer;
+ function createAutoTiming({write,now=()=>Date.now(),schedule=fn=>setInterval(fn,1000),cancel=id=>clearInterval(id),started=now()}){
+  let phase='正在识别可编辑对象…',finished=false,timer;
   const render=()=>{if(finished)return;const seconds=Math.floor(Math.max(0,now()-started)/1000);write('AI标注 · '+String(phase).slice(0,70)+' · 已用时 '+(seconds>=60?Math.floor(seconds/60)+'分 ':'')+seconds%60+'秒')};
   render();timer=schedule(render);
   return {progress(message){if(!finished&&message){phase=String(message);render()}},finish(message,publish=true){if(finished)return;cancel(timer);const elapsedMs=Math.max(0,now()-started);if(publish){phase=message;render()}finished=true;return elapsedMs}};
@@ -318,7 +319,9 @@
   syncExtractionControls(currentAction());
  }
  const badgeLayer=document.createElement('div');badgeLayer.id='original-annotation-badges';badgeLayer.setAttribute('aria-hidden','true');badgeLayer.hidden=true;document.body.append(badgeLayer);let badgeFrame=0,badgeStamp='';
- function renderBadges(){if(panel.hidden||!state){badgeLayer.hidden=true;return}const r=canvas.getBoundingClientRect(),v=viewport.getBoundingClientRect(),m=state.allowExpand!==false?markMargin(state.width,state.height):{x:0,y:0},sx=r.width/canvas.width,sy=r.height/canvas.height;
+ const workspaceHeader=document.querySelector('.app-header'),splitWorkspace=document.querySelector('.workspace');
+ const splitSurfaceVisible=()=>!workspaceHeader?.classList.contains?.('workflow-active')&&!document.body.classList.contains?.('interaction-mode');
+ function renderBadges(){if(!splitSurfaceVisible()||panel.hidden||!state){badgeLayer.hidden=true;return}const r=canvas.getBoundingClientRect(),v=viewport.getBoundingClientRect(),m=state.allowExpand!==false?markMargin(state.width,state.height):{x:0,y:0},sx=r.width/canvas.width,sy=r.height/canvas.height;
   const displayState=analyzedDisplay(owner,{...state,items:state.items.map(i=>i.color===color?{...i,label:label.value}:i)},layerId||null);
   const badges=strokeBadges(displayState,{left:r.left+m.x*sx,top:r.top+m.y*sy,width:state.width*sx,height:state.height*sy},{left:Math.max(0,v.left),top:Math.max(0,v.top),right:Math.min(window.innerWidth,v.right),bottom:Math.min(window.innerHeight,v.bottom)},null,draft?shapeStroke(mode,draft):null,color,allLabels.checked?null:{color,index:chosen?.color===color?chosen.index:-1,hover:activeHover(),selection:otherPicks}),stamp=JSON.stringify(badges);
   const anchor=badges.find(b=>b.color===color&&b.index===chosen?.index),controls=directImage.parentElement;
@@ -334,27 +337,29 @@
   }
   badgeLayer.hidden=false;if(stamp===badgeStamp)return;badgeStamp=stamp;badgeLayer.replaceChildren();for(const b of badges){const badge=document.createElement('span');badge.className='original-stroke-number';badge.textContent=b.text+' '+b.kind+(b.name?' '+b.name:'');badge.setAttribute('aria-label',badge.textContent);Object.assign(badge.style,{left:b.x+'px',top:b.y+'px',width:b.width+'px',borderColor:b.color});badgeLayer.append(badge)}
  }
- function trackBadges(){badgeFrame=0;if(panel.hidden)return;renderBadges();badgeFrame=requestAnimationFrame(trackBadges)}
+ function trackBadges(){badgeFrame=0;if(!splitSurfaceVisible()||panel.hidden)return;renderBadges();badgeFrame=requestAnimationFrame(trackBadges)}
  let color=palette[0][0],strokeWeights={},panDrag=null,state=null,owner=null,loadedSource='',loadedHash='',mode='select',draft=null,gesture=null,chosen=null,committing=false,opening=0,previousView='design',space=false,layerId=null,nativeImage=null,hovered=null;
  const sameOwner=()=>studio.adapter.get()===owner;
  const penName=c=>palette.find(p=>p[0]===c)?.[1]||'自选颜色';
  let floatingPosition=null,drag=null;
  function positionPanel(){
-  if(panel.hidden)return;
+  if(!splitSurfaceVisible()||panel.hidden)return;
   const r=viewport.getBoundingClientRect(),pad=8;
   const toolsBottom=document.querySelector('.split-canvas-tools')?.getBoundingClientRect().bottom||0;
   const left=Math.max(pad,r.left+pad),top=Math.max(pad,r.top+pad,toolsBottom+pad);
   const right=Math.min(innerWidth,r.right)-pad,bottom=Math.min(innerHeight,r.bottom)-pad;
   dock.style.maxWidth=Math.max(0,right-left)+'px';
   const primary=viewport.parentElement?.querySelector('.split-workflow')?.getBoundingClientRect();
-  const beside=primary&&primary.right+6+dock.offsetWidth<=right;
-  dock.style.left=(beside?primary.right+6+dock.offsetWidth/2:(left+right)/2)+'px';
-  dock.style.bottom=(primary?innerHeight-(beside?primary.bottom:primary.top-6):innerHeight-bottom+6)+'px';
+  const beside=primary?.width>0&&primary.right+6+dock.offsetWidth<=right;
+  const dockLeft=beside?primary.right+6:left;
+  dock.style.left=dockLeft+'px';
+  dock.style.top=(beside?primary.top:top)+'px';
   panel.style.width=Math.max(160,Math.min(278,right-left))+'px';
-  panel.style.maxHeight=Math.max(96,bottom-top-dock.offsetHeight-18)+'px';
-  const x=floatingPosition?.x??right-panel.offsetWidth,y=floatingPosition?.y??top;
-  panel.style.left=Math.max(left,Math.min(right-panel.offsetWidth,x))+'px';
-  panel.style.top=Math.max(top,Math.min(bottom-panel.offsetHeight,y))+'px';
+  const x=Math.max(left,Math.min(right-panel.offsetWidth,floatingPosition?.x??right-panel.offsetWidth));
+  const panelTop=x<dockLeft+dock.offsetWidth+pad?Math.max(top,dock.getBoundingClientRect().bottom+pad):top;
+  panel.style.maxHeight=Math.max(96,bottom-panelTop)+'px';
+  panel.style.left=x+'px';
+  panel.style.top=Math.max(panelTop,Math.min(bottom-panel.offsetHeight,floatingPosition?.y??panelTop))+'px';
  }
  const grip=q('header');
  grip.addEventListener('pointerdown',e=>{
@@ -378,7 +383,7 @@
  function colorUI(){window.ShijieFreeAssistant?.refreshTarget?.();showReviewIssues();canvas.dataset.markTool=mode;q('[aria-label=同款多处复用]').checked=!!state?.items.find(i=>i.color===color)?.reuseKey;syncExtraColors();layerType.value=state?.items.find(i=>i.color===color)?.layerType||'auto';if(document.activeElement!==planNote)planNote.value=state?.items.find(i=>i.color===color)?.planNote||'';q('[aria-label=允许向外补全]').checked=state?.allowExpand!==false;purpose.value=state?.items.find(i=>i.color===color)?.purpose||'keep';if(document.activeElement!==preserve)preserve.value=state?.preserve||'';label.value=state?.items.find(i=>i.color===color)?.label||'';q('[type=color]').value=color;for(const b of q('.original-mark-colors').children)b.setAttribute('aria-pressed',String(b.dataset.color===color));for(const b of q('.original-mark-tools').children)b.setAttribute('aria-pressed',String(b.dataset.tool===mode))}
  function activeHover(){return !draft&&!gesture&&!space&&mode!=='pan'&&!committing&&!studio.isBusy()&&hovered&&state?.items.find(i=>i.color===hovered.color)?.strokes[hovered.index]?hovered:null;}
  function setHover(next){if(hovered?.color===next?.color&&hovered?.index===next?.index)return;hovered=next;if(!panel.hidden&&state)drawOverlay();}
- function drawOverlay(){if(!state||panel.hidden)return;attach();renderBadges();if(!badgeFrame)badgeFrame=requestAnimationFrame(trackBadges);ctx.setTransform(1,0,0,1,0,0);ctx.clearRect(0,0,canvas.width,canvas.height);const margin=state.allowExpand!==false?markMargin(state.width,state.height):{x:0,y:0};ctx.translate(margin.x,margin.y);if(layerId&&nativeImage)ctx.drawImage(nativeImage,0,0,state.width,state.height);const screenPixel=canvas.width/Math.max(1,canvas.getBoundingClientRect().width);
+ function drawOverlay(){if(!splitSurfaceVisible()||!state||panel.hidden)return;attach();renderBadges();if(!badgeFrame)badgeFrame=requestAnimationFrame(trackBadges);ctx.setTransform(1,0,0,1,0,0);ctx.clearRect(0,0,canvas.width,canvas.height);const margin=state.allowExpand!==false?markMargin(state.width,state.height):{x:0,y:0};ctx.translate(margin.x,margin.y);if(layerId&&nativeImage)ctx.drawImage(nativeImage,0,0,state.width,state.height);const screenPixel=canvas.width/Math.max(1,canvas.getBoundingClientRect().width);
   const draw=(stroke,ink,width,inactive=false)=>{
    const lineWidth=inactive?1.5:Math.max(2,strokeWeight(width));
    ctx.lineJoin=ctx.lineCap='round';
@@ -411,29 +416,68 @@
  function attempt(next,text){otherPicks=[];if(autoRun)stopAuto();commit(next,text).catch(e=>notice.textContent=e.message)}
 
  let autoRun=null;
+ api.activeAnnotationStartedAt=doc=>autoRun&&!autoRun.cancelled&&doc?._projectId===autoRun.projectId?autoRun.startedAt:null;
  function autoContext(){return {owner:studio.adapter.get(),state,source:source(studio.adapter.get(),layerId?[layerId]:[]),sourceHash:loadedHash,layerId,open:!panel.hidden&&!draft&&!gesture&&!committing}}
- function stopAuto(){if(autoRun){autoRun.cancelled=true;const elapsed=autoRun.timing?.finish('已停止，已有标注保留',studio.adapter.get()?._projectId===autoRun.projectId);window.ShijieFreeAssistant?.recordTiming?.(autoRun.owner,{id:autoRun.timingId,kind:'annotations',startedAt:autoRun.startedAt,endedAt:Date.now(),totalMs:elapsed||0,status:'cancelled'})}window.ShijieFreeAssistant?.finishProgress?.('annotations','已停止，已有标注保留');autoRun=null;syncAutoButton();firstStageUI();q('[data-auto-stop]').hidden=true;q('[data-auto-annotate]').disabled=committing||studio.isBusy();}
+ function stopAuto(){if(autoRun?.stopRequested)return;if(autoRun){autoRun.cancelled=true;if(autoRun.receipt)window.ShijieSplitReload?.finish(autoRun.receipt);const elapsed=autoRun.timing?.finish('已停止，已有标注保留',studio.adapter.get()?._projectId===autoRun.projectId);window.ShijieFreeAssistant?.recordTiming?.(autoRun.owner,{id:autoRun.timingId,kind:'annotations',startedAt:autoRun.startedAt,endedAt:Date.now(),totalMs:elapsed||0,status:'cancelled'})}window.ShijieFreeAssistant?.finishProgress?.('annotations','已停止，已有标注保留');autoRun=null;window.syncSplitTiming?.();syncAutoButton();firstStageUI();q('[data-auto-stop]').hidden=true;q('[data-auto-annotate]').disabled=committing||studio.isBusy();}
  label.oninput=preserve.oninput=planNote.oninput=()=>{if(autoRun){stopAuto();notice.textContent='检测到标注编辑，本次自动标注结果将不再应用。'}};
  const stopEditedAnalysis=label.oninput;label.oninput=()=>{stopEditedAnalysis();renderBadges()};
- q('[data-auto-stop]').onclick=()=>{stopAuto();notice.textContent='已停止自动标注；原有笔迹保持不变。'};
- q('[data-auto-annotate]').onclick=async()=>{
-  if(autoRun||committing||draft||gesture||!sameOwner()||studio.isBusy()||!state)return;if(window.ShijieFreeAssistant?.canStart&&!await ShijieFreeAssistant.canStart(owner))return;if(!sameOwner())return;
+ q('[data-auto-stop]').onclick=async()=>{
+  const run=autoRun,stop=q('[data-auto-stop]');
+  if(!run||run.stopRequested)return;
+  if(run.receipt&&window.ShijieSmartSplit?.cancelReloadTask){
+   run.stopAttempted=true;run.stopRequested=true;stop.disabled=true;notice.textContent='正在停止原标注任务…';
+   try{await ShijieSmartSplit.cancelReloadTask(run.receipt)}
+   catch(error){notice.textContent='原标注任务的停止请求未确认，可以再次点击停止。'+(error?.message||'');return}
+   finally{run.stopRequested=false;stop.disabled=false}
+  }
+  if(autoRun===run){stopAuto();notice.textContent='已停止自动标注；原有笔迹保持不变。'}
+ };
+ q('[data-auto-annotate]').onclick=()=>{
+  const pending=window.ShijieSplitReload?.current();
+  return runAuto(pending?.kind==='annotations'&&pending.projectId===owner?._projectId?pending:null);
+ };
+ async function runAuto(receipt){
+  if(autoRun||committing||draft||gesture||!sameOwner()||studio.isBusy()||!state)return;if(!receipt&&window.ShijieFreeAssistant?.canStart&&!await ShijieFreeAssistant.canStart(owner))return;if(autoRun||!sameOwner())return;
   if(source(owner,layerId?[layerId]:[])!==loadedSource){notice.textContent='图片已改变，请重新打开原画标注。';return}
   if(state.items.length>=128||state.order.length>=256){notice.textContent='标注容量已满，请先移除部分标注；不会覆盖已有笔迹。';return}
   if(!window.ShijieSmartSplit?.assistant){notice.textContent='自动标注暂不可用，请稍后重试。';return}
-  const run={timingId:crypto.randomUUID(),startedAt:Date.now(),owner,projectId:owner._projectId,source:loadedSource,sourceHash:loadedHash,layerId,width:state.width,height:state.height,signature:JSON.stringify(state),cancelled:false};autoRun=run;window.ShijieFreeAssistant?.recordTiming?.(owner,{id:run.timingId,kind:'annotations',startedAt:run.startedAt,totalMs:0,status:'running'});run.timing=createAutoTiming({write:message=>{if(autoRun===run&&studio.adapter.get()?._projectId===run.projectId){status(message);window.ShijieFreeAssistant?.reportProgress?.({owner:run.owner,source:'annotations',phase:'annotations',message,running:true});}}});syncAutoButton();
+  const run={receipt,timingId:receipt?.details?.timingId||crypto.randomUUID(),startedAt:receipt?.details?.startedAt||receipt?.startedAt||Date.now(),owner,projectId:owner._projectId,source:loadedSource,sourceHash:loadedHash,layerId,width:state.width,height:state.height,signature:JSON.stringify(state),cancelled:false};autoRun=run;window.ShijieFreeAssistant?.recordTiming?.(owner,{id:run.timingId,kind:'annotations',startedAt:run.startedAt,totalMs:0,status:'running'});run.timing=createAutoTiming({started:run.startedAt,write:message=>{if(autoRun===run&&studio.adapter.get()?._projectId===run.projectId){status(message);window.syncSplitTiming?.();window.ShijieFreeAssistant?.reportProgress?.({owner:run.owner,source:'annotations',phase:'annotations',message,running:true});}}});syncAutoButton();
   q('[data-auto-annotate]').disabled=true;q('[data-auto-stop]').hidden=false;notice.textContent='正在识别可编辑对象…';
+  let keepReceipt=false;
   try{
+   const reload=window.ShijieSplitReload;
+   if(reload){
+    const signatureHash=await annotationHash(run.signature);
+    if(autoRun!==run||!autoBindingMatches(run,autoContext()))return;
+    if(receipt){
+     const details=receipt.details||{};
+     if(details.layerId!==layerId||details.sourceHash!==run.sourceHash||details.signatureHash!==signatureHash||details.width!==run.width||details.height!==run.height)throw Error('标注目标或笔迹已改变，未接收原任务结果');
+     if(!receipt.jobId)throw Error('未收到原任务编号，无法查询进度，本次没有重新提交');
+     receipt.resuming=true;
+     run.timing.progress(receipt.message||'正在接回原标注任务…');
+    }else{
+     run.receipt=await reload.begin(owner,'annotations',{layerId,sourceHash:run.sourceHash,signatureHash,width:run.width,height:run.height,timingId:run.timingId,startedAt:run.startedAt});
+     if(autoRun!==run||!autoBindingMatches(run,autoContext()))return;
+    }
+   }
    const provider=document.querySelector('[aria-label="助手模型来源"]')?.value,model=document.querySelector('[aria-label="助手模型"]')?.value||'';
-   const result=await ShijieSmartSplit.assistant(autoAnnotationRequest(run.source,state,{provider,model}),(_value,message)=>{if(autoRun===run&&!run.cancelled)run.timing.progress(message)});
+   const result=await ShijieSmartSplit.assistant(autoAnnotationRequest(run.source,state,{provider,model}),(value,message)=>{
+    if(autoRun!==run||run.cancelled||run.stopAttempted)return;
+    if(run.receipt)reload.progress(run.receipt,value,message);
+    run.timing.progress(message);
+   },false,{reloadTask:run.receipt});
+   if(run.stopAttempted)return;
    if(autoRun!==run||!autoBindingMatches(run,autoContext())){if(autoRun===run)notice.textContent='图片或标注已改变，本次结果未应用；可重新自动标注。';return}
    if(result?.action!=='discuss'||result.sourceHash!==run.sourceHash||result.width!==run.width||result.height!==run.height){notice.textContent='自动标注结果与当前图片不匹配，请重新尝试。';return}
    run.timing.progress('正在整理识别轮廓…');const merged=mergeAutoAnnotations(state,result.annotationObjects),review=reviewIssueRecord(result);
    if(!merged.added){if(review.items.length){await commit(state,'记录自动标注待补项',review);notice.textContent=result.reply||'本次对象均待补标，原有笔迹保留。';return}notice.textContent=merged.capacity?'标注容量不足，未覆盖任何已有笔迹；请先移除部分标注。':'本次没有识别到有效轮廓，请手动标注或重试。';return}
    await commit(merged.state,'自动标注',review);
    notice.textContent='已新增'+merged.added+'处标注。'+(merged.capacity?'部分对象因容量不足未加入。':'')+(result.annotationObjects?.length>=128?'已达到本次数量上限，可能仍有遗漏。':'')+(result.annotationReviewWarnings?.length?'部分对象复核未通过，已保留已有定位；请核对范围、名称和分类。':'')+(review.items.length?'另有'+review.items.length+'项待补标：'+review.items.slice(0,4).map(i=>i.name).join('、')+'。':'')+'刷新前请点击「保存工程」。';
-  }catch(error){if(autoRun===run&&!run.cancelled&&!panel.hidden)notice.textContent='自动标注未完成：'+(error?.message||'服务器未返回有效结果')+'；原图和原有笔迹保持不变。'}
-  finally{const current=autoRun===run;const elapsed=run.timing.finish(notice.textContent,current&&studio.adapter.get()?._projectId===run.projectId);if(current)window.ShijieFreeAssistant?.recordTiming?.(run.owner,{id:run.timingId,kind:'annotations',startedAt:run.startedAt,endedAt:Date.now(),totalMs:elapsed||0,status:/未完成|未识别|没有识别|失败/.test(notice.textContent)?'failed':'completed'});if(current){window.ShijieFreeAssistant?.finishProgress?.('annotations',notice.textContent);autoRun=null;q('[data-auto-stop]').hidden=true;paint()}}
+  }catch(error){
+   keepReceipt=!!run.receipt&&(error?.reloadPending||error?.deliveryPending);
+   if(autoRun===run&&!run.cancelled&&!run.stopAttempted&&!panel.hidden)notice.textContent=keepReceipt?'原标注任务连接中断，点击「自动标注」可重新查询原任务。':'自动标注未完成：'+(error?.message||'服务器未返回有效结果')+'；原图和原有笔迹保持不变。';
+  }
+  finally{if(run.stopAttempted)return;if(run.receipt&&!keepReceipt)window.ShijieSplitReload?.finish(run.receipt);const current=autoRun===run;const elapsed=run.timing.finish(notice.textContent,current&&studio.adapter.get()?._projectId===run.projectId);if(current&&!keepReceipt)window.ShijieFreeAssistant?.recordTiming?.(run.owner,{id:run.timingId,kind:'annotations',startedAt:run.startedAt,endedAt:Date.now(),totalMs:elapsed||0,status:/未完成|未识别|没有识别|失败/.test(notice.textContent)?'failed':'completed'});if(current){window.ShijieFreeAssistant?.finishProgress?.('annotations',notice.textContent);autoRun=null;window.syncSplitTiming?.();q('[data-auto-stop]').hidden=true;paint()}}
  };
 
  for(const [id,name,title] of [['select','选择','选择/调整'],['pen','画笔','画笔'],['rect','矩形','矩形框选']]){const b=document.createElement('button');b.type='button';b.dataset.tool=id;b.setAttribute('aria-label',name);b.title=title;
@@ -461,7 +505,7 @@
  for(const [c,name] of palette){const b=document.createElement('button');b.type='button';b.dataset.color=c;b.style.setProperty('--pen-color',c);b.style.setProperty('color',colorInk(c),'important');b.setAttribute('aria-label',name+'笔');b.textContent=String(colorNumber(c,state)).padStart(2,'0');b.title=b.textContent+' · '+name+'笔';b.onclick=()=>chooseColor(c);q('.original-mark-colors').append(b)}
  q('[type=color]').onchange=e=>chooseColor(e.target.value);
  label.onchange=()=>{if(!state||!sameOwner())return;const next=clone(state);let item=next.items.find(i=>i.color===color);if(!item){if(next.items.length>=128){notice.textContent='最多128个标注对象';return}next.items.push(item={color,label:'',purpose:purpose.value,strokes:[]})}item.label=label.value.trim();attempt(next,'命名原画标注')};
- async function open(){objectSearch.value='';document.body.classList.remove('inspector-collapsed');window.dispatchEvent(new Event('shijie-inspector-open'));const doc=studio.adapter.get(),ids=doc?._sourceAnnotations?.items?.some(i=>i.strokes?.length)&&!scopeNode(doc,[...studio.ids])?._sourceAnnotations?.items?.some(i=>i.strokes?.length)?[]:[...studio.ids],node=scopeNode(doc,ids),src=source(doc,ids);if(!doc||!src)throw Error('请先打开图片');if(!panel.hidden&&sameOwner()&&src===loadedSource&&(node?.id||null)===layerId)return;const ticket=++opening,hash=[...new Uint8Array(await (window.ShijieSession?.digest?window.ShijieSession:crypto.subtle).digest('SHA-256',new TextEncoder().encode(src)))].map(v=>v.toString(16).padStart(2,'0')).join(''),image=new Image();image.src=src;await image.decode();if(ticket!==opening||studio.adapter.get()!==doc)return;if(owner?._projectId!==doc._projectId)strokeWeights={};owner=doc;layerId=node?.id||null;nativeImage=image;loadedSource=src;loadedHash=hash;hashes.set(src,hash);const w=image.naturalWidth,h=image.naturalHeight,prior=(node||doc)._sourceAnnotations;state=restoreState(prior,hash,w,h);color=state.items.find(i=>i.strokes.length)?.color||palette[0][0];allLabels.checked=false;if(panel.hidden)previousView=view.value;document.getElementById('tab-edit')?.click();inspector.classList.add('original-mark-inspector');canvas.classList.remove('is-pan');if(typeof setTool==='function')setTool('select');view.value='source';view.dispatchEvent(new Event('change'));view.disabled=true;canvas.width=w;canvas.height=h;panel.hidden=false;document.body.classList.add('original-mark-active');document.body.classList.toggle('original-mark-layer',!!layerId);q('header strong').textContent=node?'图层 · '+node.name:'原图 · 标注层';button.setAttribute('aria-expanded','true');otherPicks=[];mode='select';chosen=null;hovered=null;notice.textContent=state.items.some(i=>i.strokes.length)?'':prior?'已有标注与当前原图不匹配，旧记录保留；请切回对应原图或重新标注。':'当前'+(node?'图层':'原图')+'还没有标注，选择画笔或矩形开始绘制。';attach();colorUI();paint();studio.overlay()}
+ async function open(scopeIds){objectSearch.value='';document.body.classList.remove('inspector-collapsed');window.dispatchEvent(new Event('shijie-inspector-open'));const doc=studio.adapter.get(),ids=scopeIds??(doc?._sourceAnnotations?.items?.some(i=>i.strokes?.length)&&!scopeNode(doc,[...studio.ids])?._sourceAnnotations?.items?.some(i=>i.strokes?.length)?[]:[...studio.ids]),node=scopeNode(doc,ids),src=source(doc,ids);if(!doc||!src)throw Error('请先打开图片');if(!panel.hidden&&sameOwner()&&src===loadedSource&&(node?.id||null)===layerId)return;const ticket=++opening,hash=await annotationHash(src),image=new Image();image.src=src;await image.decode();if(ticket!==opening||studio.adapter.get()!==doc)return;if(owner?._projectId!==doc._projectId)strokeWeights={};owner=doc;layerId=node?.id||null;nativeImage=image;loadedSource=src;loadedHash=hash;hashes.set(src,hash);const w=image.naturalWidth,h=image.naturalHeight,prior=(node||doc)._sourceAnnotations;state=restoreState(prior,hash,w,h);color=state.items.find(i=>i.strokes.length)?.color||palette[0][0];allLabels.checked=false;if(panel.hidden)previousView=view.value;document.getElementById('tab-edit')?.click();inspector.classList.add('original-mark-inspector');canvas.classList.remove('is-pan');if(typeof setTool==='function')setTool('select');view.value='source';view.dispatchEvent(new Event('change'));view.disabled=true;canvas.width=w;canvas.height=h;panel.hidden=false;document.body.classList.add('original-mark-active');document.body.classList.toggle('original-mark-layer',!!layerId);q('header strong').textContent=node?'图层 · '+node.name:'原图 · 标注层';button.setAttribute('aria-expanded','true');otherPicks=[];mode='select';chosen=null;hovered=null;notice.textContent=state.items.some(i=>i.strokes.length)?'':prior?'已有标注与当前原图不匹配，旧记录保留；请切回对应原图或重新标注。':'当前'+(node?'图层':'原图')+'还没有标注，选择画笔或矩形开始绘制。';attach();colorUI();paint();studio.overlay()}
  function close(){dismissClear();endMarkPan();hovered=null;stopAuto();cancelAnimationFrame(badgeFrame);badgeFrame=0;badgeStamp="";badgeLayer.hidden=true;badgeLayer.replaceChildren();opening++;draft=null;gesture=null;space=false;panel.hidden=true;canvas.remove();inspector.classList.remove('original-mark-inspector');document.body.classList.remove('original-mark-active','original-mark-layer');button.setAttribute('aria-expanded','false');view.disabled=false;if(studio.adapter.get()){view.value=previousView;view.dispatchEvent(new Event('change'))}studio.sync(false);window.ShijieFreeAssistant?.refreshTarget?.()}
  document.getElementById('tab-export')?.addEventListener('click',()=>{if(!panel.hidden)close()});
  for(const [tool,markMode] of [['select','select'],['hand','pan']]){
@@ -487,7 +531,7 @@
  canvas.onpointercancel=()=>{hovered=null;if(gesture)state=gesture.before;draft=null;gesture=null;paint()};
  // Annotation mode owns edit shortcuts even after toolbar clicks or legend rerenders move focus.
  window.addEventListener('keydown',e=>{
-  if(panel.hidden||e.target.closest?.('#free-assistant,input,textarea,select,[contenteditable=true],[contenteditable=""],[role=textbox]')||e.target.isContentEditable||document.querySelector('dialog[open]'))return;
+  if(!splitSurfaceVisible()||panel.hidden||e.target.closest?.('#free-assistant,input,textarea,select,[contenteditable=true],[contenteditable=""],[role=textbox]')||e.target.isContentEditable||document.querySelector('dialog[open]'))return;
   const action=annotationShortcut(e);if(!action)return;
   e.preventDefault();e.stopImmediatePropagation();
   if(committing||studio.isBusy()||!sameOwner())return;
@@ -521,10 +565,23 @@
   }catch(e){if(panel.hidden)status('选区操作未完成：'+e.message);else notice.textContent=e.message}
  };
  const previous=updateButtons;updateButtons=function(...args){const result=previous.apply(this,args);syncAutoButton();button.disabled=!source(studio.adapter.get(),[...studio.ids]);if(!panel.hidden&&!committing){const current=studio.adapter.get(),ids=layerId?[layerId]:[],node=scopeNode(current,ids);if(!current||source(current,ids)!==loadedSource||current._projectId!==owner?._projectId||layerId&&![...studio.ids].includes(layerId)){close();return result}owner=current;const prior=(node||current)._sourceAnnotations;state=restoreState(prior,loadedHash,nativeImage.naturalWidth,nativeImage.naturalHeight);if(gesture)gesture=null;paint();colorUI();view.disabled=true}return result};
+ // Keep the annotation session alive while another workspace owns the screen.
+ let splitWasVisible=splitSurfaceVisible();
+ function syncSplitSurface(){
+  const visible=splitSurfaceVisible();
+  if(splitWorkspace)splitWorkspace.inert=!!workspaceHeader?.classList.contains?.('workflow-active');
+  if(splitWasVisible===visible)return;
+  splitWasVisible=visible;
+  if(!visible){cancelAnimationFrame(badgeFrame);badgeFrame=0;badgeLayer.hidden=true;return}
+  if(!panel.hidden&&state){positionPanel();drawOverlay()}
+ }
+ if(workspaceHeader)new MutationObserver(syncSplitSurface).observe(workspaceHeader,{attributes:true,attributeFilter:['class']});
+ new MutationObserver(syncSplitSurface).observe(document.body,{attributes:true,attributeFilter:['class']});
+ syncSplitSurface();
  const uiKey='shijie.annotation-ui:image';let restoringUi=false;
  function saveUi(){
   if(restoringUi||typeof sessionStorage==='undefined')return;
-  const doc=studio.adapter.get();try{if(!doc){sessionStorage.removeItem(uiKey);return}const inspector=document.querySelector('.properties');sessionStorage.setItem(uiKey,JSON.stringify({version:1,projectId:doc._projectId,open:!panel.hidden,layerId:panel.hidden?null:layerId,color,mode,strokeWeights,chosen,allLabels:allLabels.checked,panelScroll:panel.scrollTop,inspectorScroll:inspector?.scrollTop||0,view:view.value,zoom:studio.adapter.scale(),left:viewport.scrollLeft,top:viewport.scrollTop,ids:[...studio.ids],assistant:document.body.classList.contains('free-assistant-open'),inspector:!document.body.classList.contains('inspector-collapsed')}))}catch(e){status('视图恢复缓存失败，请先保存工程')}
+  const doc=studio.adapter.get();try{if(!doc){sessionStorage.removeItem(uiKey);return}const inspector=document.querySelector('.properties');sessionStorage.setItem(uiKey,JSON.stringify({version:1,projectId:doc._projectId,open:!panel.hidden,layerId:panel.hidden?null:layerId,color,mode,strokeWeights,chosen,otherPicks,floatingPosition,search:objectSearch.value,previousView,allLabels:allLabels.checked,panelScroll:panel.scrollTop,inspectorScroll:inspector?.scrollTop||0,view:view.value,zoom:studio.adapter.scale(),left:viewport.scrollLeft,top:viewport.scrollTop,ids:[...studio.ids],assistant:document.body.classList.contains('free-assistant-open'),inspector:!document.body.classList.contains('inspector-collapsed')}))}catch(e){status('视图恢复缓存失败，请先保存工程')}
  }
  async function restoreUi(){
   if(typeof sessionStorage==='undefined'||window.performance?.getEntriesByType?.('navigation')?.[0]?.type!=='reload')return;
@@ -533,12 +590,24 @@
    const assistant=document.getElementById('assistant-toggle');const restoreAssistant=saved.assistant&&innerWidth>960;if(assistant&&document.body.classList.contains('free-assistant-open')!==restoreAssistant)assistant.click();
    document.body.classList.remove('inspector-collapsed');
    const ids=(saved.ids||[]).filter(id=>doc.nodes.some(n=>n.id===id)||(doc.groups||[]).some(g=>g.id===id));studio.select(ids,false,false);
-   if(saved.open){if(saved.layerId&&doc.nodes.some(n=>n.id===saved.layerId))studio.select([saved.layerId],false,false);await open();if(studio.adapter.get()?._projectId!==saved.projectId)return;color=/^#[a-f0-9]{6}$/i.test(saved.color)?saved.color:color;mode='select';strokeWeights=saved.strokeWeights&&typeof saved.strokeWeights==='object'&&!Array.isArray(saved.strokeWeights)?clone(saved.strokeWeights):{};if(!saved.strokeWeights&&saved.lineWeight)strokeWeights[(layerId||'$original')+':'+color]=strokeWeight(saved.lineWeight);chosen=saved.chosen||null;allLabels.checked=saved.allLabels===true;canvas.classList.toggle('is-pan',mode==='pan');colorUI();paint()}else if(['design','source','overlay'].includes(saved.view)){view.value=saved.view;view.dispatchEvent(new Event('change'))}
+   if(saved.open){if(saved.layerId&&doc.nodes.some(n=>n.id===saved.layerId))studio.select([saved.layerId],false,false);await open(saved.layerId?[saved.layerId]:[]);if(studio.adapter.get()?._projectId!==saved.projectId)return;color=/^#[a-f0-9]{6}$/i.test(saved.color)?saved.color:color;mode=saved.mode;strokeWeights=saved.strokeWeights&&typeof saved.strokeWeights==='object'&&!Array.isArray(saved.strokeWeights)?clone(saved.strokeWeights):{};if(!saved.strokeWeights&&saved.lineWeight)strokeWeights[(layerId||'$original')+':'+color]=strokeWeight(saved.lineWeight);const validPick=p=>!!state.items.find(item=>item.color===p?.color)?.strokes?.[p?.index];
+    chosen=validPick(saved.chosen)?saved.chosen:null;otherPicks=chosen&&Array.isArray(saved.otherPicks)?saved.otherPicks.filter(validPick):[];
+    if(Number.isFinite(saved.floatingPosition?.x)&&Number.isFinite(saved.floatingPosition?.y))floatingPosition=saved.floatingPosition;
+    if(['design','source','overlay'].includes(saved.previousView))previousView=saved.previousView;
+    objectSearch.value=typeof saved.search==='string'?saved.search:'';allLabels.checked=saved.allLabels===true;canvas.classList.toggle('is-pan',mode==='pan');colorUI();paint()}else if(['design','source','overlay'].includes(saved.view)){view.value=saved.view;view.dispatchEvent(new Event('change'))}
    if(Number.isFinite(saved.zoom)&&saved.zoom>=.002&&saved.zoom<=8){const zoom=document.getElementById('zoom');if(zoom){const value=String(saved.zoom);if(![...zoom.options].some(o=>o.value===value)){const option=document.createElement('option');option.value=value;option.textContent=Math.round(saved.zoom*100)+'%';zoom.append(option)}zoom.value=value;zoom.dispatchEvent(new Event('change'))}}
    await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));viewport.scrollLeft=saved.left||0;viewport.scrollTop=saved.top||0;panel.scrollTop=saved.panelScroll||0;const inspector=document.querySelector('.properties');if(inspector)inspector.scrollTop=saved.inspectorScroll||0;
   }finally{restoringUi=false}
  }
- window.addEventListener('beforeunload',saveUi);window.addEventListener('pagehide',saveUi);Promise.resolve(studio.ready).then(restoreUi).catch(e=>status('标注视图恢复未完成：'+e.message));
+ async function resumeAnnotation(){
+  const receipt=window.ShijieSplitReload?.current(),doc=studio.adapter.get();
+  if(receipt?.kind!=='annotations'||receipt.projectId!==doc?._projectId)return;
+  const target=receipt.details?.layerId,ids=target?[target]:[];
+  if(target&&!scopeNode(doc,ids)){status('原标注图层已改变，未应用任务结果');window.ShijieSplitReload.finish(receipt);return}
+  if(panel.hidden||layerId!==(target||null)){studio.select(ids,false,false);await open(ids)}
+  if(studio.adapter.get()===doc)await runAuto(receipt);
+ }
+ window.addEventListener('beforeunload',saveUi);window.addEventListener('pagehide',saveUi);Promise.resolve(studio.ready).then(restoreUi).then(resumeAnnotation).catch(e=>status('标注视图恢复未完成：'+e.message));
  api.analysisContext=()=>{
   if(panel.hidden||!sameOwner())return null;
   const doc=studio.adapter.get(),targetId=layerId||null;

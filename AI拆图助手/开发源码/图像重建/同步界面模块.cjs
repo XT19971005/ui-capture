@@ -1,6 +1,7 @@
 const fs=require('fs'),path=require('path');
 const groups={
   "图像重建": [
+    "split-job-reload.js",
     "smart-split.js",
     "project-sync.js",
     "codex-settings.js",
