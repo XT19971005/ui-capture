@@ -390,6 +390,8 @@ article:not(.selected) .sourcebody img ~ button,article:not(.selected) .workflow
 };
  function templateTitle(name){return Object.hasOwn(templateTitles,name)?templateTitles[name]:name}
  function nodeTitle(n){
+  const renamed=n.src&&board.nodes.find(item=>item.src===n.src&&item.originalName);
+  if(renamed)return renamed.name;
   if(n.originalName)return n.name;
   if(n.kind&&isTool(n))return templateTitle(n.name);
   const parent=n.kind==='result'&&lookup(n.parent);
@@ -404,7 +406,7 @@ article:not(.selected) .sourcebody img ~ button,article:not(.selected) .workflow
    input.onblur=()=>{
     const name=input.value.trim();
     if(name&&name!==input.defaultValue&&lookup(n.id)===n){
-     n.originalName??=n.name;n.name=name;if(name===n.originalName)delete n.originalName;changed();drawRows()
+     for(const item of n.src?board.nodes.filter(item=>item.src===n.src):[n]){item.originalName??=item.name;item.name=name;if(name===item.originalName)delete item.originalName;}changed();drawRows()
     }
     title.textContent=nodeTitle(n)
    }
@@ -965,6 +967,7 @@ article:not(.selected) .sourcebody img ~ button,article:not(.selected) .workflow
   if(revision!==imageRevision)return;
   favoriteImages.clear();for(const row of rows)favoriteImages.set(row.src,row);
   refreshStars()
+  if(!drawer.hidden&&page==='画布元素'&&typeFilter==='★ 收藏')drawRows()
  }
  async function toggleFavoriteImage(n){
   const {name,src}=n,previous=favoriteImages.get(src),db=await handleStore;
@@ -1373,32 +1376,37 @@ article:not(.selected) .sourcebody img ~ button,article:not(.selected) .workflow
  const browse=button(view,'☷  画布元素',()=>{drawer.hidden=!drawer.hidden;if(!drawer.hidden){drawRows();filterBox.focus()}});browse.id='browse';view.append(drawer);
  const tabs=el('nav',''),filters=el('header',''),filterBox=el('input',''),type=el('div',''),rows=el('div',''),bulk=el('div','');
  rows.id='assetrows';filterBox.type='search';filterBox.placeholder='搜索名称';let typeFilter='全部';type.className='category-chips';type.setAttribute('role','group');type.ariaLabel='筛选类型';
- for(const label of ['全部','图片','工具','结果'])button(type,label,()=>{typeFilter=label;drawRows()});
+ for(const label of ['全部','图片','工具','结果','★ 收藏'])button(type,label,()=>{typeFilter=label;drawRows()});
  drawer.append(tabs,filters,rows,bulk);filters.append(filterBox,type);
  let page='画布元素';const checked=new Set();
  for(const name of ['画布元素','素材库','最近生成'])button(tabs,name,()=>{page=name;filterBox.value='';typeFilter='全部';checked.clear();drawRows()});
  
  const batch=button(bulk,'下载所选',()=>{for(const n of board.nodes)if(checked.has(n.id)&&(n.psd||n.src))download(n.psd||n.src,n.name+(n.psd?'.psd':'.png'))});
  function locate(n){selected=n.id;render();const card=Array.from(world.querySelectorAll('article')).find(a=>a.dataset.id===n.id);if(!card)return;
- const available=view.clientWidth-drawer.offsetWidth-26;if(available<280)drawer.hidden=true;
+ const available=Math.max(1,view.clientWidth-drawer.offsetWidth-26);
  const width=drawer.hidden?view.clientWidth:available;board.k=Math.min(1,width/(card.offsetWidth+40),view.clientHeight/(card.offsetHeight+85));board.x=(width-card.offsetWidth*board.k)/2-n.x*board.k;board.y=(view.clientHeight-card.offsetHeight*board.k)/2-n.y*board.k;transform()}
  function drawRows(){if(drawer.hidden)return;rows.replaceChildren();
  for(const b of tabs.children)b.setAttribute('aria-selected',String(b.textContent===page));
  for(const chip of type.children)chip.setAttribute('aria-pressed',String(chip.textContent===typeFilter));
  type.hidden=page!=='画布元素';bulk.hidden=page==='素材库';batch.disabled=!checked.size;
  const items=page==='素材库'?board.styles:page==='最近生成'?board.nodes.filter(n=>n.kind==='result').reverse():board.nodes;
+ const listedFavorites=new Set();
  for(const n of items){const kind=n.kind==='result'?'结果':n.kind&&isTool(n)?'工具':'图片';
- if(![n.name,nodeTitle(n)].some(name=>name.includes(filterBox.value))||!type.hidden&&typeFilter!=='全部'&&typeFilter!==kind)continue;
+ if(![n.name,nodeTitle(n)].some(name=>name.includes(filterBox.value))||!type.hidden&&typeFilter!=='全部'&&(typeFilter==='★ 收藏'?!favoriteImages.has(n.src):typeFilter!==kind))continue;
+ if(!type.hidden&&typeFilter==='★ 收藏'){
+  if(listedFavorites.has(n.src))continue;
+  listedFavorites.add(n.src);
+ }
  const row=el('div','');row.className='assetrow';rows.append(row);
  if(!bulk.hidden){const box=el('input','');box.type='checkbox';box.disabled=!(n.src||n.psd);box.checked=checked.has(n.id);box.setAttribute('aria-label','选择 '+n.name);box.onchange=()=>{if(box.checked)checked.add(n.id);else checked.delete(n.id);batch.disabled=!checked.size};row.append(box)}
- const thumb=el(n.src?'img':'i',n.src?'':'◇');if(n.src)thumb.src=n.src;row.append(thumb);
- const use=()=>{if(page==='素材库'){const p=pastePosition();append('image',n.name,null,{...p,src:n.src});drawer.hidden=true}else locate(n)};
- button(row,nodeTitle(n),use).className='name';button(row,page==='素材库'?'＋':'⌖',use).title=page==='素材库'?'添加到画布':'定位到节点';
- if(page==='最近生成'&&n.src)button(row,'＋',()=>{drawer.hidden=true;library('tools',n)}).title='连接下一个工具';
- }if(!rows.childElementCount)rows.append(el('small',filterBox.value?'没有匹配项':page==='素材库'?'收藏的项目风格显示在这里':'暂无节点'))}
+ const thumb=el(n.src?'img':'i',n.src?'':'◇');if(n.src)thumb.src=n.src;
+ const use=()=>{if(page==='素材库'){const p=pastePosition();append('image',n.name,null,{...p,src:n.src})}else locate(n)};
+ const thumbButton=button(row,'',use);thumbButton.setAttribute('aria-label',(page==='素材库'?'添加 ':'定位 ')+nodeTitle(n));thumbButton.style.padding='0';thumbButton.append(thumb);
+ button(row,nodeTitle(n),use).className='name';if(page==='素材库')button(row,'＋',use).title='添加到画布';
+ if(page==='最近生成'&&n.src)button(row,'＋',()=>library('tools',n)).title='连接下一个工具';
+ }if(!rows.childElementCount)rows.append(el('small',filterBox.value?'没有匹配项':page==='素材库'?'收藏的项目风格显示在这里':!type.hidden&&typeFilter==='★ 收藏'?'当前画布暂无收藏图片':'暂无节点'))}
  filterBox.oninput=drawRows;
  drawer.onpointerdown=rail.onpointerdown=browse.onpointerdown=e=>e.stopPropagation();
- document.addEventListener('pointerdown',e=>{if(!e.composedPath().includes(drawer)&&!e.composedPath().includes(browse))drawer.hidden=true},true);
  view.tabIndex=0;
  const inField=t=>t?.closest?.('textarea,input,select,[contenteditable=true]');
  const refreshCursor=()=>{view.style.cursor=space||hand?'grab':'';pointer.setAttribute('aria-pressed',String(!hand&&!space));palm.setAttribute('aria-pressed',String(hand||space))};refreshCursor();
@@ -1705,7 +1713,7 @@ article:not(.selected) .sourcebody img ~ button,article:not(.selected) .workflow
   if(!refresh&&boardLibrary.open)boardLibrary.close();
   return false;
  }
- async function loadBoard(f,handle=null,restoring=false){let snapshot=await f.text();if(restoring&&(dirty||board.nodes.length))return;let b=JSON.parse(snapshot);if(b.format!=='workflow-1'||!Array.isArray(b.nodes)||!Array.isArray(b.styles)||![b.x,b.y,b.k].every(Number.isFinite)||b.k<=0||b.nodes.some(n=>!n||!Number.isFinite(n.x)||!Number.isFinite(n.y)||!n.id||n.src&&!/^data:image\/(png|jpeg|webp);base64,/.test(n.src)))throw Error('画布文件格式无效');if(dirty&&!(await confirmBoardSwitch()))return;if(dirty===false&&handle&&projectFile&&(handle===projectFile||typeof handle.isSameEntry==='function'&&await handle.isSameEntry(projectFile))){snapshot=await (await handle.getFile()).text();b=JSON.parse(snapshot)}if(!dirty&&f.diskDocument&&diskDocument?.name===f.diskDocument.name&&diskDocument.version!==f.diskDocument.version){f=await diskLibrary(f.diskDocument.name);snapshot=await f.text();b=JSON.parse(snapshot)}diskDocument=f.diskDocument||null;projectFile=handle;undoSteps.length=redoSteps.length=0;checked.clear();drawer.hidden=true;boxed.clear();board=b;if(!dialog.hidden&&!libraryPanel.dataset.mode&&layout.open)restoreLibrary();board.nodes.forEach(n=>{if(n.busy){n.busy=false;n.status='上次任务未结束'}});latest=capture();selected=null;dirty=false;render();if(!restoring)await rememberBoard(snapshot);return true};
+ async function loadBoard(f,handle=null,restoring=false){let snapshot=await f.text();if(restoring&&(dirty||board.nodes.length))return;let b=JSON.parse(snapshot);if(b.format!=='workflow-1'||!Array.isArray(b.nodes)||!Array.isArray(b.styles)||![b.x,b.y,b.k].every(Number.isFinite)||b.k<=0||b.nodes.some(n=>!n||!Number.isFinite(n.x)||!Number.isFinite(n.y)||!n.id||n.src&&!/^data:image\/(png|jpeg|webp);base64,/.test(n.src)))throw Error('画布文件格式无效');if(dirty&&!(await confirmBoardSwitch()))return;if(dirty===false&&handle&&projectFile&&(handle===projectFile||typeof handle.isSameEntry==='function'&&await handle.isSameEntry(projectFile))){snapshot=await (await handle.getFile()).text();b=JSON.parse(snapshot)}if(!dirty&&f.diskDocument&&diskDocument?.name===f.diskDocument.name&&diskDocument.version!==f.diskDocument.version){f=await diskLibrary(f.diskDocument.name);snapshot=await f.text();b=JSON.parse(snapshot)}diskDocument=f.diskDocument||null;projectFile=handle;undoSteps.length=redoSteps.length=0;checked.clear();boxed.clear();board=b;if(!dialog.hidden&&!libraryPanel.dataset.mode&&layout.open)restoreLibrary();board.nodes.forEach(n=>{if(n.busy){n.busy=false;n.status='上次任务未结束'}});latest=capture();selected=null;dirty=false;render();if(!restoring)await rememberBoard(snapshot);return true};
  let refreshing=false;
  window.addEventListener('keydown',async e=>{
   if(dialog.hidden||!(e.key==='F5'||((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='r')))return;
@@ -1851,7 +1859,7 @@ article:not(.selected) .sourcebody img ~ button,article:not(.selected) .workflow
    if(dirty&&!(await confirmBoardSwitch()))return;
    const fresh={format:'workflow-1',nodes:[],styles:[],x:60,y:70,k:1};
    board=fresh;restoreLibrary();diskDocument=null;projectFile=null;selected=null;boxed.clear();checked.clear();
-   undoSteps.length=redoSteps.length=0;latest=capture();markBoardDirty();drawer.hidden=true;render();boardLibrary.close()
+   undoSteps.length=redoSteps.length=0;latest=capture();markBoardDirty();render();boardLibrary.close()
   });create.className='studio-project-card project-create';
   for(const f of matches){
    const title=f.name.slice(0,-'.workflow.json'.length),card=el('article','');card.className='studio-project-card';
@@ -1925,6 +1933,12 @@ article:not(.selected) .sourcebody img ~ button,article:not(.selected) .workflow
  button(controls,'资产库',()=>{assetSearch.value='';drawAssets();assetLibrary.showModal()});
  boardLibrary.addEventListener('close',()=>{if(!boardLibrary.open)sessionStorage.removeItem('workflow-project-page')});
  button(controls,'保存画布',saveBoard);
+ button(controls,'快捷键',()=>{
+  const help=document.createElement('dialog');help.setAttribute('aria-label','画布快捷键');
+  help.innerHTML='<header><h2>画布快捷键</h2></header><div class="studio-dialog-body"><dl><dt>V / H / 空格</dt><dd>选择 / 平移 / 临时平移</dd><dt>Ctrl / ⌘ + C / V</dt><dd>复制 / 粘贴</dd><dt>Ctrl / ⌘ + Z / Y</dt><dd>撤销 / 重做</dd><dt>Delete</dt><dd>删除选中的节点或连线</dd><dt>F / J</dt><dd>连接选中的两个节点</dd></dl><form method="dialog"><button autofocus>关闭</button></form></div>';
+  help.addEventListener('close',()=>help.remove(),{once:true});
+  document.body.append(help);help.showModal()
+ });
  function align(){dialog.style.top=header.getBoundingClientRect().bottom+'px'}
  new ResizeObserver(align).observe(header);
  new ResizeObserver(()=>{positionGenerationPanel();drawMinimap()}).observe(view);
