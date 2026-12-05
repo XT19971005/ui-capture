@@ -82,9 +82,11 @@ def _fill_polygon(mask,points,origin):
 
 def validate_replacement(scene,replacement):
  from incremental_assets import effective_locked_ids
- if not isinstance(scene,dict) or not isinstance(scene.get('nodes'),list) or not isinstance(replacement,dict) or set(replacement)-{'targetId','region','selection','prompt','reference','styleReference','intent','task','annotations'}:raise ValueError('替换参数无效')
+ if not isinstance(scene,dict) or not isinstance(scene.get('nodes'),list) or not isinstance(replacement,dict) or set(replacement)-{'targetId','region','selection','prompt','reference','styleReference','intent','task','annotations','fullComposition'}:raise ValueError('替换参数无效')
  if 'intent' in replacement and replacement['intent']!='generate':raise ValueError('不支持的图片生成意图')
  intent=replacement.get('intent')
+ full_composition=replacement.get('fullComposition',False)
+ if not isinstance(full_composition,bool) or (full_composition and (intent!='generate' or replacement.get('task'))):raise ValueError('完整版面仅适用于独立生图')
  style=None
  if 'styleReference' in replacement:
   if intent!='generate' or replacement.get('task') or replacement.get('annotations'):raise ValueError('风格模板仅适用于独立生图')
@@ -140,7 +142,7 @@ def validate_replacement(scene,replacement):
    if replacement.get('task')!='extract' or reference is None or reference.get('region') is not None:raise ValueError('原画标注仅用于完整参考图的独立提取')
    validate_annotations(annotations,reference['src'],ref.width,ref.height)
  if replacement.get('task')=='remove' and annotations is None:raise ValueError('标注删除必须提供绑定原图的独立标注')
- return {'annotations':annotations,'node':node,'image':target,'region':region,'selection':selection,'selectionMask':selection_mask,'intent':intent,'task':replacement.get('task'),'prompt':prompt.strip(),'reference':ref,'styleReference':style,'importedSource':original_import}
+ return {'fullComposition':full_composition,'annotations':annotations,'node':node,'image':target,'region':region,'selection':selection,'selectionMask':selection_mask,'intent':intent,'task':replacement.get('task'),'prompt':prompt.strip(),'reference':ref,'styleReference':style,'importedSource':original_import}
 
 
 def process(source,title,progress,cancelled,original_source=None,on_scene=lambda scene:None,resume_scene=None,replacement=None):
@@ -275,7 +277,8 @@ def _process(source,title,progress,cancelled,original_source,home,resume_scene,r
    prompt+=f'第{len(images)}张附件是风格模板，只取画风、材质与光影，不使用其人物或场景内容。'
   elif spec['reference'] is not None:prompt+='第二张附件是用户提供的参考素材；仅参考其主体、风格与细节，创作新的独立素材。'
   prompt+=f'输出尺寸 {requested_size[0]}×{requested_size[1]}，交付单张完整图片。'
-  prompt+=('输出透明背景 PNG，主体之外保持透明通道。' if transparent else '根据创作描述设计完整背景；未指定时使用协调的背景。')
+  if spec.get('fullComposition'):prompt+='完整设计内部保留连续构图，设计外围允许透明。'
+  else:prompt+=('输出透明背景 PNG，主体之外保持透明通道。' if transparent else '根据创作描述设计完整背景；未指定时使用协调的背景。')
   prompt+='用户创作描述：'+(spec['prompt'] or '参照参考素材创作新图片。')
  else:
   prompt=('按原图证据修复已有素材，主体身份和原有姿态不得改写。' if preserve_identity else '用户明确请求图片替换，可以依描述和参考图更换指定对象的主体身份；保持其他内容。')+scope+layout+f'输出第一张附件的完整画幅，输出尺寸 {requested_size[0]}×{requested_size[1]}，全部内容与坐标统一等比缩放，不要额外裁切、添加边框或生成对比图。保持原透明背景。'
@@ -291,7 +294,7 @@ def _process(source,title,progress,cancelled,original_source,home,resume_scene,r
   prompt+=('\n第二张附件是用户原画彩笔示意。' if spec.get('task')=='remove' else '\n第三张附件是用户原画彩笔示意。')+RULES+'\n颜色对应：'+json.dumps(summary(spec['annotations']),ensure_ascii=False)
  progress(.1,'正在生成独立图片候选…' if fresh else '正在生成图片替换候选…')
  from image_provider import CLIENT as IMAGE_CLIENT
- record=IMAGE_CLIENT.generate(prompt,images,target,transparent=transparent,cancelled=cancelled,on_status=lambda message:progress(.2,message),allow_identity_change=not preserve_identity and spec.get('task') not in ('extract','remove','extend-background'))
+ record=IMAGE_CLIENT.generate(prompt,images,target,transparent=transparent and not spec.get('fullComposition'),**({'accept_either_alpha':True} if fresh else {}),cancelled=cancelled,on_status=lambda message:progress(.2,message),allow_identity_change=not preserve_identity and spec.get('task') not in ('extract','remove','extend-background'))
  if cancelled():raise InterruptedError('已取消')
  if not isinstance(record,dict) or record.get('actualImageGeneration') is not True:raise ValueError('替换未完成实际图像生成，原工程已保留')
  with Image.open(target) as generated:

@@ -220,11 +220,11 @@ class CodexClient:
         if not models:raise RuntimeError('当前 Codex 没有提供可分析图片的模型')
         if self.selected_model and any(m['id']==self.selected_model for m in models):return self.selected_model
         return next((m['id'] for m in models if m['default']),models[0]['id'])
-    def generate(self,prompt,images,target,transparent=False,cancelled=lambda:False,timeout=600,on_status=None,allow_identity_change=False):
+    def generate(self,prompt,images,target,transparent=False,cancelled=lambda:False,timeout=600,on_status=None,allow_identity_change=False,accept_either_alpha=False):
         import base64,io
         if getattr(self,'company',None):
             from company_agent import generate
-            return generate(self.company,prompt,images,target,transparent=transparent,cancelled=cancelled,timeout=timeout,on_status=on_status,allow_identity_change=allow_identity_change,root=STATE)
+            return generate(self.company,prompt,images,target,transparent=transparent,cancelled=cancelled,timeout=timeout,on_status=on_status,allow_identity_change=allow_identity_change,accept_either_alpha=accept_either_alpha,root=STATE)
         if cancelled():raise InterruptedError('已取消')
         # Keep the persistent Codex worker outside the disposable task directory.
         self.ensure_ready(require_images=True)
@@ -264,7 +264,7 @@ class CodexClient:
                 im=Image.open(io.BytesIO(payload));im.load()
             except (OSError,ValueError):
                 raise RuntimeError('Codex 返回的图片为空或损坏；已有图层保留，请重新生成此素材或继续拆分。') from None
-            if transparent and (im.mode!='RGBA' or im.getchannel('A').getextrema()[0]>0):raise RuntimeError('素材未提供真实透明通道，待返修')
+            if transparent and not accept_either_alpha and (im.mode!='RGBA' or im.getchannel('A').getextrema()[0]>0):raise RuntimeError('素材未提供真实透明通道，待返修')
             if cancelled():stop_worker=True;raise InterruptedError('已取消')
             temporary=None
             try:

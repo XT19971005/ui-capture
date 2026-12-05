@@ -406,7 +406,7 @@ def generate_transparent(prompt,images,target,cancelled,timeout,on_status,**kwar
 
 def generate(prompt,images,target,transparent=False,cancelled=lambda:False,timeout=900,on_status=None,**unused):
  value=settings();model=value['model']
- if transparent and model not in NATIVE_TRANSPARENCY_MODELS:return generate_transparent(prompt,images,target,cancelled,timeout,on_status,**unused)
+ if transparent and model not in NATIVE_TRANSPARENCY_MODELS and not unused.get('accept_either_alpha'):return generate_transparent(prompt,images,target,cancelled,timeout,on_status,**unused)
  secret=key(value);notice=on_status or (lambda _:None)
  if cancelled():raise InterruptedError('已取消')
  instruction=prompt+('\n保真编辑优先级：可见原图的轮廓、内部孔洞、纹理、非对称细节、颜色和朝向是依据，不是风格灵感；只推断被遮挡或出画的缺失部分，不重新设计、不变成同类另一款。保持第一张参考画布中的相对位置和比例，不自动居中、放大主体或重新排版。其他参考只帮助定位目标，不把标线或其他对象画进结果。' if unused.get('allow_identity_change') is False else '')+('\n必须输出真正RGBA透明PNG，背景Alpha为0；禁止棋盘格、纯色底或彩笔标线。' if transparent else '')
@@ -452,7 +452,7 @@ def generate(prompt,images,target,transparent=False,cancelled=lambda:False,timeo
  with Image.open(io.BytesIO(raw)) as image:
   image.load()
   if transparent and image.mode=='RGBA' and not image.getchannel('A').getbbox():raise ValueError('亿创返回了全透明空白图片，未应用')
-  if transparent and (image.mode!='RGBA' or image.getchannel('A').getextrema()[0]>0):raise ValueError('亿创本层未提供真实透明通道，结果待校对，未伪造透明素材')
+  if transparent and not unused.get('accept_either_alpha') and (image.mode!='RGBA' or image.getchannel('A').getextrema()[0]>0):raise ValueError('亿创本层未提供真实透明通道，结果待校对，未伪造透明素材')
   size=list(image.size)
  target.write_bytes(raw);record.update(state='completed',sha256=hashlib.sha256(raw).hexdigest());receipt.write_text(json.dumps(record),encoding='utf-8')
  return {'file':str(target),'size':size,'transparent':transparent,'actualImageGeneration':True,'provider':'aimake','model':model,'genId':gen_id}

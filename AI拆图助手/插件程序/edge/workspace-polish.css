@@ -370,3 +370,38 @@ body.interaction-mode>.shared-ai-settings:modal{position:fixed;inset:0;margin:au
 
 .web-workbench.unified-workbench .app-header .project-controls>:is(#tab-export,#clear){width:auto!important;min-width:64px;max-width:84px;height:34px;padding:4px 10px!important}
 .web-workbench #tab-export svg{width:16px;height:16px}
+
+/* Workbench interface typography and rounded icon strokes. */
+.unified-workbench,.web-workbench{--interface-label:12px;--interface-heading:14px;--interface-caption:11px;--interface-stroke:1.7}
+:is(.unified-workbench,.web-workbench) :is(.workspace-switch a,.workspace-actions button,.toolbar button,.toolbar select,.history-tools button,.studio-bar button,.layer-filters button,.inspector-tabs button,#layer-search){font-size:var(--interface-label)!important;line-height:16px}
+:is(.unified-workbench,.web-workbench) :is(.panel-title,.studio-dialog h2,.app-dialog h2){font-size:var(--interface-heading);font-weight:600;line-height:20px}
+:is(.unified-workbench,.web-workbench) :is(.source-info span,.canvas-footer,.app-header>.brand small){font-size:var(--interface-caption)!important;line-height:16px}
+:is(.unified-workbench,.web-workbench) :is(button,a,label,[role=button])>svg:is([aria-hidden=true],.icon,.canvas-tool-icon){display:block;flex:none;align-self:center}
+:is(.unified-workbench,.web-workbench) :is(button,a,label,[role=button])>svg:is([aria-hidden=true],.icon,.canvas-tool-icon),
+:is(.unified-workbench,.web-workbench) :is(button,a,label,[role=button])>svg:is([aria-hidden=true],.icon,.canvas-tool-icon) :is(path,line,polyline,polygon,rect,circle,ellipse){stroke-width:var(--interface-stroke);stroke-linecap:round;stroke-linejoin:round}
+
+/* Rounded workbench controls and surfaces. */
+:is(.unified-workbench,.web-workbench){--interface-control-radius:9px;--interface-panel-radius:14px;--interface-chip-radius:7px}
+:is(.unified-workbench,.web-workbench) :is(.workspace-switch a,.workspace-action-menu>summary,.toolbar button,.toolbar select,.history-tools button,.studio-bar button,.studio-menu button,.layer-filters button,.inspector-tabs button,#original-annotations button,#layer-search,.background-color-row input,.ip-settings select,.ip-settings textarea,.ip-settings input,.ip-keyframe-point input,#properties input:not([type=checkbox]),#properties textarea,#properties select,.resolution-label select){border-radius:var(--interface-control-radius)}
+:is(.unified-workbench,.web-workbench) :is(.studio-dialog,.app-dialog,.studio-menu,.workspace-action-menu>div,.extension-install-panel){border-radius:var(--interface-panel-radius)}
+:is(.unified-workbench,.web-workbench) :is(.tree-row,.studio-group-row,.doc-tag,.format-pills span,.size-note,.image-generate-preview-title span,.image-generate-source,#replace-intent-note){border-radius:var(--interface-chip-radius)}
+.unified-workbench #layer-list .layer .tag:has(.studio-layer-thumbnail){border-radius:var(--interface-chip-radius)}
+
+/* Match compact checkboxes to the workbench controls. */
+@media (forced-colors: none) {
+  :is(.unified-workbench,.web-workbench) input[type="checkbox"]:not([role="switch"]) {
+    appearance: none;
+    box-sizing: border-box;
+    inline-size: 15px;
+    block-size: 15px;
+    padding: 0;
+    border: 1px solid #898598;
+    border-radius: 4px;
+    background: #24232b;
+    vertical-align: middle;
+  }
+  :is(.unified-workbench,.web-workbench) input[type="checkbox"]:checked {
+    background: #665681 url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='m3.5 8 3 3 6-6' fill='none' stroke='white' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center/contain no-repeat;
+  }
+  :is(.unified-workbench,.web-workbench) input[type="checkbox"]:disabled { opacity: .55; }
+}

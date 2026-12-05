@@ -121,7 +121,7 @@ window.ShijieSmartSplit=(()=>{
   }
  }
  async function run(image,title,onProgress=()=>{},original=image,resumeScene=null,options={}){
-  const mode=options?.mode||'codex';if(!['codex','refine-ui','refine-selected','repair-order','replace-image'].includes(mode))throw Error('处理方式无效');if(active)throw Error('已有图片正在处理');const run={mode,reloadTask:options.reloadTask,cancelled:false,id:null,finished:false,partial:null,keptSessions:new Set([resumeScene?._sessionId,resumeScene?.delivery?.sessionId]),releasedSessions:new Set()};active=run;
+  const mode=options?.mode||'codex';if(!['codex','refine-ui','refine-selected','repair-order','replace-image'].includes(mode))throw Error('处理方式无效');if(active)throw Error('已有图片正在处理');const run={mode,reloadTask:options.reloadTask,cancelled:false,id:null,finished:false,partial:null,keptSessions:new Set([resumeScene?._sessionId,resumeScene?.delivery?.sessionId]),releasedSessions:new Set()};if(!options.parallel)active=run;
   try{
    if(options.reloadTask?.resuming){
     if(!options.reloadTask.jobId)throw Error('原任务编号尚未确认，未重新提交拆图');
@@ -137,7 +137,9 @@ window.ShijieSmartSplit=(()=>{
     await awaitCancelledCleanup(run,onProgress);if(run.cancelled)throw abortError();
     onProgress(.02,'正在整理工程图片，保留原图与全部图层…');await new Promise(resolve=>setTimeout(resolve,0));if(run.cancelled)throw abortError();
     const transportScene=resumeScene?{...resumeScene}:null;if(transportScene){delete transportScene._splitBaseline;delete transportScene._splitDraftCore;}
-    const body=serializeJob((mode==='repair-order'?value=>value:assistantWire)({image,title,mode,original,...(options.annotations?{annotations:options.annotations}:{}),...(transportScene?{resume:transportScene}:{}),...(mode==='replace-image'?{replacement:options.replacement}:{}),...(mode==='refine-selected'?{selectedIds:options.selectedIds,...(options.region?{region:options.region}:{}),...(options.dialogue?{dialogue:options.dialogue}:{})}:{})}),engine.imageWireVersion===1);await new Promise(resolve=>setTimeout(resolve,0));if(run.cancelled)throw abortError();
+    const replacement={...options.replacement};
+    if(engine.fullCompositionVersion!==1)delete replacement.fullComposition;
+    const body=serializeJob((mode==='repair-order'?value=>value:assistantWire)({image,title,mode,original,...(options.annotations?{annotations:options.annotations}:{}),...(transportScene?{resume:transportScene}:{}),...(mode==='replace-image'?{replacement}:{}),...(mode==='refine-selected'?{selectedIds:options.selectedIds,...(options.region?{region:options.region}:{}),...(options.dialogue?{dialogue:options.dialogue}:{})}:{})}),engine.imageWireVersion===1);await new Promise(resolve=>setTimeout(resolve,0));if(run.cancelled)throw abortError();
     const job=await request('/jobs',{method:'POST',body});run.id=job.id;
     if(options.reloadTask)ShijieSplitReload.submitted(options.reloadTask,run.id);
    }
@@ -226,7 +228,7 @@ window.ShijieSmartSplit=(()=>{
  async function refine(doc,onProgress=()=>{}){if(!canRefine(doc))throw Error(doc?._partial?'请先继续拆分，完成后再精修。':'当前工程没有可精修的完整文字或矢量图层。');return run(doc.comparisonSource||doc.source,doc.title,onProgress,doc.originalSource||doc.comparisonSource||doc.source,doc,{mode:'refine-ui'})}
  async function refineSelected(doc,selectedIds,onProgress=()=>{},region,dialogue){if(!doc?.nodes?.length||!(doc.comparisonSource||doc.source)||!Array.isArray(selectedIds)||!selectedIds.length||new Set(selectedIds).size!==selectedIds.length||selectedIds.some(id=>!doc.nodes.some(n=>n.id===id)))throw Error('请选择要检查的图层');if(region!==undefined&&(!region||Object.keys(region).sort().join(',')!=='height,width,x,y'||Object.values(region).some(v=>typeof v!=='number'||!Number.isFinite(v))||region.x<0||region.y<0||region.width<=0||region.height<=0||region.x+region.width>doc.width||region.y+region.height>doc.height))throw Error('检查区域必须完整位于画布内');return run(doc.comparisonSource||doc.source,doc.title,onProgress,doc.originalSource||doc.comparisonSource||doc.source,doc,{mode:'refine-selected',selectedIds,...(region?{region:{...region}}:{}),...(dialogue?{dialogue}:{})})}
  async function repairOrder(doc,onProgress=()=>{}){if(!doc?.nodes||doc.nodes.length<2||!(doc.comparisonSource||doc.source||doc.originalSource))throw Error('至少需要两个图层和原图');return run(doc.comparisonSource||doc.source||doc.originalSource,doc.title,onProgress,doc.originalSource||doc.comparisonSource||doc.source,doc,{mode:'repair-order'})}
- async function replaceImage(doc,replacement,onProgress=()=>{}){
+ async function replaceImage(doc,replacement,onProgress=()=>{},{parallel=false}={}){
   const validRect=r=>r===null||r&&Object.keys(r).sort().join(',')==='height,width,x,y'&&Object.values(r).every(Number.isSafeInteger)&&r.x>=0&&r.y>=0&&r.width>0&&r.height>0;
   if(!replacement||typeof replacement!=='object'||!doc?.nodes?.some(n=>n.id===replacement.targetId&&n.type==='image'))throw Error('请选择一个要替换的图片图层');
   const {targetId,region=null,prompt='',reference=null,selection=null}=replacement;
@@ -241,7 +243,7 @@ window.ShijieSmartSplit=(()=>{
   if(reference!==null&&(!reference||typeof reference.src!=='string'||!reference.src.startsWith('data:image/')||!validRect(reference.region??null)))throw Error('参考图或参考选区无效');
   if(!prompt.trim()&&!reference)throw Error('请输入替换描述或上传参考图');
   const source=doc.comparisonSource||doc.source||doc.originalSource;if(!source)throw Error('工程缺少原图，无法替换');
-  return run(source,doc.title,onProgress,doc.originalSource||source,doc,{mode:'replace-image',replacement:{targetId,region,prompt,reference:reference?{src:reference.src,region:reference.region??null}:null,...(selection?{selection:JSON.parse(JSON.stringify(selection))}:{}),...(replacement.intent?{intent:replacement.intent}:{}),...(replacement.task?{task:replacement.task}:{}),...(replacement.annotations?{annotations:JSON.parse(JSON.stringify(replacement.annotations))}:{})}});
+  return run(source,doc.title,onProgress,doc.originalSource||source,doc,{mode:'replace-image',parallel,replacement:{targetId,region,prompt,...(replacement.fullComposition?{fullComposition:true}:{}),reference:reference?{src:reference.src,region:reference.region??null}:null,...(selection?{selection:JSON.parse(JSON.stringify(selection))}:{}),...(replacement.intent?{intent:replacement.intent}:{}),...(replacement.task?{task:replacement.task}:{}),...(replacement.annotations?{annotations:JSON.parse(JSON.stringify(replacement.annotations))}:{})}});
  }
  async function ackGenerationRecovery(scene,projectId){if(!scene?._generationRecoveryId)return {deleted:false,retained:true};connection=await nativeConnect();return request('/assistant/generation-recovery/ack',{method:'POST',body:JSON.stringify({projectId,recoveryId:scene._generationRecoveryId,recoveryVersion:scene._generationRecoveryVersion,jobId:scene._assistantJobId||null})})}
  async function savedProjects(){connection=await nativeConnect();return request('/saved-projects')}

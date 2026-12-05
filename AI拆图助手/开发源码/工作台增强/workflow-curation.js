@@ -1,9 +1,8 @@
 const localEdits = new Map([
- ['手部修复','修正选区内手指的数量、关节和握姿，保留手势、光照和画风。'],
  ['改颜色',''],['换材质',''],['去元素','移除选区中的物体，按周围纹理补齐背景。']
 ]);
 const wholeEdits = ['换背景','扩画面','去AI生图噪点','精致手绘','二次元','立体质感','童话绘本','复古胶片','游戏原画','自然日光','暖色夕阳','清冷月光'];
-const retired = new Set(['角色拆分PSD','全能拆分PSD','雪碧图拆分','一键生成四向行走换角动画','乱码修复器']);
+const retired = new Set(['文本消除器 V2','文本消除器','文本翻译器','光源修改器','UI氛围重塑','直出透明背景图','噪点去除器','手部修复','手修复','角色拆分PSD','全能拆分PSD','雪碧图拆分','一键生成四向行走换角动画','乱码修复器']);
 export function hiddenTemplate(name){
  return retired.has(name)||/精确像素图/.test(name)||localEdits.has(name)||wholeEdits.includes(name)
 }
@@ -89,4 +88,21 @@ export async function openEditor({host,node,catalog,generate,apply}){
  }
  stage.onpointermove=track;stage.onpointerup=e=>{track(e);start=null};stage.onpointercancel=()=>{start=null;region=null;reset()};
  section('局部修图')
+}
+
+const additionalCategories = new Map([
+ ['角色部件拆分',['图片编辑','动画与特效']],
+ ['角色八方向站姿',['角色','动画与特效']],
+ ['角色动作姿势集',['角色','动画与特效']],
+ ['角色特效设计',['角色','动画与特效']],
+ ['角色技能图标组',['角色','图标与道具']],
+ ['界面元素拆分',['游戏界面','图片编辑','导出']],
+ ['场景元素拆分',['场景与地图','图片编辑']],
+ ['游戏标志设计',['图标与道具','市场宣传']],
+ ['游戏宣传海报',['市场宣传']],
+ ['运营海报设计',['市场宣传']],
+ ['游戏官网首页设计稿',['游戏界面','市场宣传']]
+]);
+export function extraTemplateCategories(title){
+ return additionalCategories.get(title)||[]
 }

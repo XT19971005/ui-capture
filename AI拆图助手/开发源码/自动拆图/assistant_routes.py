@@ -134,7 +134,7 @@ def register(app,jobs,lock,pool,project_store=None):
      return jsonify(error='这个工程还有一批在处理，请等原批次结束后再生成其他范围。',code='PROJECT_SPLIT_ACTIVE'),409
    for key in list(jobs):
     if jobs[key].get('finished',float('inf'))<time.time()-3600:jobs.pop(key,None)
-   if sum(j['status'] in ('queued','running') for j in jobs.values())>=8:return jsonify(error='任务队列已满（2个执行、最多6个等待），请稍后提交'),409
+   if sum(j['status'] in ('queued','running') for j in jobs.values())>=app.config['JOB_WORKERS']+app.config['JOB_WAITING_LIMIT']:return jsonify(error=f"任务队列已满（{app.config['JOB_WORKERS']}个执行、最多{app.config['JOB_WAITING_LIMIT']}个等待），请稍后提交"),409
    ident=uuid.uuid4().hex;jobs[ident]={'mode':'assistant','status':'queued','progress':0,'message':'准备对话…','cancel':threading.Event()}
    if project:jobs[ident].update(splitProject=project,splitScope=scope)
   try:pool.submit(work,ident,body,split)

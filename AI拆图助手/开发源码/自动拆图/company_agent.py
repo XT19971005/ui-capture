@@ -207,7 +207,7 @@ def artifact_path(url):
 
 
 def generate(config, prompt, images, target, transparent=False, cancelled=lambda: False, timeout=600,
-             on_status=None, allow_identity_change=False, *, root, operation=None):
+             on_status=None, allow_identity_change=False, *, root, operation=None, accept_either_alpha=False):
     target = Path(target).resolve()
     if not target.is_relative_to(Path(root).resolve()) or target.suffix.lower() != '.png':
         raise CompanyError('生成文件必须位于当前任务目录内且为 PNG')
@@ -291,8 +291,8 @@ def generate(config, prompt, images, target, transparent=False, cancelled=lambda
             rgba = picture.convert('RGBA')
             low, high = rgba.getchannel('A').getextrema()
             if high == 0: raise CompanyError('TYGPT 返回了全透明空图，已有图层已保留')
-            if transparent and low != 0: raise CompanyError('TYGPT 返回的素材没有真实透明背景，已有图层已保留；请检查当前模型的透明 PNG 输出能力')
-            if not transparent and low != 255: raise CompanyError('TYGPT 返回的背景并非完整不透明，已有图层已保留')
+            if not accept_either_alpha and transparent and low != 0: raise CompanyError('TYGPT 返回的素材没有真实透明背景，已有图层已保留；请检查当前模型的透明 PNG 输出能力')
+            if not accept_either_alpha and not transparent and low != 255: raise CompanyError('TYGPT 返回的背景并非完整不透明，已有图层已保留')
             unchanged = False
             if operation == 'edit':
                 with Image.open(images[0]) as source:
