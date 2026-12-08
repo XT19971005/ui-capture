@@ -291,10 +291,23 @@ def _process(source,title,progress,cancelled,original_source,home,resume_scene,r
   prompt+='\n'+REFERENCE_STYLE_PRESERVATION
  if spec.get('annotations'):
   from source_annotations import RULES,summary
-  prompt+=('\n第二张附件是用户原画彩笔示意。' if spec.get('task')=='remove' else '\n第三张附件是用户原画彩笔示意。')+RULES+'\n颜色对应：'+json.dumps(summary(spec['annotations']),ensure_ascii=False)
- progress(.1,'正在生成独立图片候选…' if fresh else '正在生成图片替换候选…')
+  entries=summary(spec['annotations'])
+  if spec.get('task')=='remove':
+   legend='；'.join(f"{i['color']} {i['name']}（{'移除' if i['purpose']=='remove' else '保留'}）" for i in entries)
+   prompt+='\n按第二张图的颜色定位，直接对第一张原图执行去件与补绘，交付一张完成编辑的 PNG。颜色对应：'+legend+'。现在调用图像编辑工具生成结果，不输出方案或表格。'
+  else:
+   prompt+='\n第三张附件是用户原画彩笔示意。'+RULES+'\n颜色对应：'+json.dumps(entries,ensure_ascii=False)
+ progress(.1,'正在移除所选对象并补全底图…' if spec.get('task')=='remove' else '正在生成独立图片候选…' if fresh else '正在生成图片替换候选…')
  from image_provider import CLIENT as IMAGE_CLIENT
- record=IMAGE_CLIENT.generate(prompt,images,target,transparent=transparent and not spec.get('fullComposition'),**({'accept_either_alpha':True} if fresh else {}),cancelled=cancelled,on_status=lambda message:progress(.2,message),allow_identity_change=not preserve_identity and spec.get('task') not in ('extract','remove','extend-background'))
+ for attempt in range(2):
+  try:
+   record=IMAGE_CLIENT.generate(prompt,images,target,transparent=transparent and not spec.get('fullComposition'),**({'accept_either_alpha':True} if fresh else {}),cancelled=cancelled,on_status=lambda message:progress(.2,message),allow_identity_change=not preserve_identity and spec.get('task') not in ('extract','remove','extend-background'))
+   break
+  except RuntimeError as error:
+   if attempt or spec.get('task')!='remove' or not str(error).startswith('Codex 未实际调用内置图像生成：') or cancelled():raise
+   progress(.2,'未收到图片，正在重新请求生成底图…')
+   prompt='直接调用图像生成工具，输出完成去件的整张底图。附件一是原图，附件二是标注。'+legend+'。'+layout+'。'+spec['prompt']
+
  if cancelled():raise InterruptedError('已取消')
  if not isinstance(record,dict) or record.get('actualImageGeneration') is not True:raise ValueError('替换未完成实际图像生成，原工程已保留')
  with Image.open(target) as generated:
@@ -398,6 +411,10 @@ def _process(source,title,progress,cancelled,original_source,home,resume_scene,r
  if expanding:
   bbox=candidate.getchannel('A').getbbox()
   boundary_risk=bool(bbox and (bbox[0]==0 or bbox[1]==0 or bbox[2]==candidate.width or bbox[3]==candidate.height))
+ if region is None and not extending_background and (transparent_removal or spec.get('task')=='extract' or spec['prompt'].startswith('将此图拆为以下透明部件')):
+  from image_provider import expects_opaque_material,repair_opaque_interior
+  if expects_opaque_material({'instruction':spec['prompt']}):
+   candidate,_=repair_opaque_interior(candidate,expected_opaque=True)
  encoded=png(candidate);digest=hashlib.sha256(base64.b64decode(encoded.split(',',1)[1])).hexdigest()
  scene=copy.deepcopy(resume_scene);node=next(n for n in scene['nodes'] if n['id']==spec['node']['id'])
  for key in ('completionBase','completionPlan','sourceFidelity','sourceAlignment','assetReviewChecks','assetReviewAttempts','targetedRepair','colorCorrectionReview','colorCorrectionAttempt','automaticLocalRepair'):node.pop(key,None)

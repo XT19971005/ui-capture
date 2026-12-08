@@ -1372,6 +1372,61 @@
   finally{if(splitLocked){splitLocked=false;setBusy(false)}await stopAndSaveTiming();busy=false;updateButtons();render();feedback(notice.textContent)}
   }catch(error){feedback(error.message);notice.textContent=error.message;status(error.message)}
  };
+ const removeSelected=document.createElement('button');
+ removeSelected.type='button';removeSelected.className=regenerateMark.className;removeSelected.textContent='移除所选并补全';removeSelected.hidden=true;
+ removeSelected.title='直接生成补全后的底图并添加为新图层';
+ markControls.append(removeSelected);
+ removeSelected.onclick=async()=>{
+  const A=window.ShijieOriginalAnnotations,owner=studio.adapter.get(),action=A.currentAction();
+  if(!action?.selection?.length||action.disabled||busy||studio.isBusy()||owner?._projectId!==action.projectId)return;
+  const ids=action.targetId?[action.targetId]:[],before=A.source(owner,ids),target=A.scopeNode(owner,ids);
+  const current=()=>studio.adapter.get()===owner&&A.source(owner,ids)===before&&(!action.targetId||A.scopeNode(owner,ids)?.id===action.targetId);
+  const taskId=crypto.randomUUID();
+  const progress=(message,phase='generation')=>api.reportProgress({owner,source:'assistant',taskId,phase,message,running:true});
+  let output,finalMessage='移除任务已结束';
+  try{
+   busy=true;render();regenerationFeedback.textContent='';progress('正在准备移除所选对象…');
+   const marks=await A.verifiedPayload(owner,ids);
+   if(!marks||!current())throw Error('原图或标注已改变，请重新选择');
+   const display=A.analyzedDisplay(owner,marks,action.targetId),raw=A.marksFor(owner,ids);
+   const selectedColors=new Set(action.selection.map(p=>p.color)),names=[];
+   for(const item of marks.items){
+    delete item.strokeWidths;
+    const chosen=selectedColors.has(item.color);
+    item.purpose=chosen?'remove':'keep';
+    if(!chosen)continue;
+    if(item.reuseKey){
+     const original=raw.items.find(i=>i.color===item.color);
+     const strokes=action.selection.filter(p=>p.color===item.color).map(p=>original.strokes[p.index]);
+     item.strokes=item.strokes.filter(s=>strokes.some(p=>equal(p,s)));
+    }
+    if(!item.strokes.length)throw Error('选中的轮廓已改变，请重新选择');
+    item.label=item.label||display.items.find(i=>i.color===item.color)?.label||('标注'+A.colorNumber(item.color,marks));
+    names.push(item.label);
+   }
+   if(!names.length)throw Error('请先选中要移除的标注');
+   for(const item of marks.items)for(const stroke of item.strokes)for(const point of stroke){
+    point[0]=Math.max(0,Math.min(marks.width,point[0]));
+    point[1]=Math.max(0,Math.min(marks.height,point[1]));
+   }
+   marks.allowExpand=false;marks.order=marks.items.flatMap(i=>i.strokes.map(()=>i.color));
+   const input=ShijieImageGeneration.syntheticScene(before,marks.width,marks.height);
+   const name='移除'+names.join('、')+'后的底图';
+   const prompt='仅移除所选对象：'+names.join('、')+'。其余已标注与未标注的内容都保留。按原图补全被遮挡的部分，保留原来的透明区域、构图和尺寸。';
+   output=await ShijieSmartSplit.replaceImage(input,{targetId:'generated-image',task:'remove',annotations:marks,prompt},(_,message)=>progress(message||'正在补全底图…'));
+   const result=output?.nodes?.find(n=>n.id==='generated-image');
+   if(!result?.src||!current())throw Error('原图已改变或没有收到结果');
+   const src=result.src;
+   await studio.adapter.commit(()=>{
+    if(!current())throw Error('当前工程已改变');
+    owner.nodes.push({id:crypto.randomUUID(),type:'image',name,src,x:target?.x??0,y:target?.y??0,width:target?.width??marks.width,height:target?.height??marks.height,visible:true,locked:false});
+   },'生成移除所选后的底图');
+   studio.sync(false);
+   await studio.saveCheckpoint('保存移除所选后的底图');
+   finalMessage='已生成并添加补全后的底图。';
+  }catch(error){finalMessage=/未实际调用内置图像生成/.test(error.message)?'移除未完成：模型只返回了文字，没有生成底图。可点击移除所选并补全重试。':error.message;status(finalMessage)}
+  finally{api.finishProgress('assistant',finalMessage,taskId,owner);if(output)ShijieSmartSplit.releaseSession(output);busy=false;render()}
+ };
  function paintCurrent(){
   const A=window.ShijieOriginalAnnotations,doc=studio.adapter.get(),action=A?.currentAction?.();
   const markPanel=document.getElementById('original-annotations');
@@ -1402,6 +1457,7 @@
   markResult.title=markResult.textContent;markResult.hidden=!markResult.textContent;markControls.dataset.delivered=String(onCanvas);
   const regenerable=new Set(rows.filter(e=>e.l&&e.delivery&&doc.nodes.some(n=>n.id===e.delivery.node.id)).map(e=>e.u));
   regenerateMark.hidden=!action||!regenerable.size;
+  removeSelected.hidden=!action?.selection?.length;removeSelected.disabled=!!action?.disabled||busy||studio.isBusy();
   regenerateMark.textContent=action?.selection?.length>1?'重新生成所选（'+regenerable.size+'）':'重新生成';
   regenerateMark.disabled=busy||studio.isBusy()||!!action?.disabled;
   const direct=markControls.querySelector('[data-direct-marked-image]');
@@ -1466,7 +1522,7 @@
   }
   if(!counts[stageSelect.value]&&!review[stageSelect.value]&&!(stageSelect.value==='image'&&views.image.summary.done.image)){const available=['vector','text','image'].find(k=>counts[k]||review[k]);if(available)stageSelect.value=available}const visibleKinds=['vector','text','image'].filter(k=>counts[k]||review[k]||views[k].summary.done[k]);stageChoices.hidden=visibleKinds.length===0;stageChoices.querySelector('[data-generation-type=all]').setAttribute('aria-pressed',String(stageFilter.value()==='all'));stageSelect.closest('label').hidden=visibleKinds.length<=1;
   const selected=views[stageSelect.value],kind=stageSelect.value,hasReadySubset=selected.missing>0&&selected.summary.todo[kind]>0;
-  const wrong=misclassifiedIcons(marks);classificationFix.hidden=!wrong.length;classificationFix.disabled=busy||studio.isBusy();classificationFix.textContent='修正'+wrong.length+'项材质图标分类';try{orderFix.hidden=repairedGenerationOrder(doc).every((n,i)=>n.id===doc.nodes[i].id)}catch{orderFix.hidden=false}orderFix.disabled=busy||studio.isBusy();
+  const wrong=misclassifiedIcons(marks);classificationFix.hidden=!wrong.length;classificationFix.disabled=busy||studio.isBusy();classificationFix.textContent='修正'+wrong.length+'项材质图标分类';try{orderFix.hidden=repairedGenerationOrder(doc).every((n,i)=>n.id===doc.nodes[i].id)}catch{orderFix.hidden=true}orderFix.disabled=busy||studio.isBusy();
   stageSelect.disabled=busy||studio.isBusy();generationPanel.querySelector('.stage-image-batch').hidden=stageSelect.value!=='image';
   const imageSchedule=selected.bound||selected.history||{plan:selected.plan||{layers:[]},completed:[],scope:{annotations:marks}},batchDisplay=imageBatchDisplay(selected,marks,liveCompleted(doc,imageSchedule.completed)),batchMaximum=regenerationPreview?.proposal.rangeResources??(imageSchedule._imageRegeneration&&!imageSchedule._imageRegeneration.normalMode?regenerationResourcesLeft(imageSchedule):batchDisplay.maximum),batch=regenerationPreview?batchOptions(batchMaximum,batchChoice.freeze(stageSelectionKey(doc))==='0'&&regenerationPreview.proposal.batchSize===batchMaximum?'0':String(regenerationPreview.proposal.batchSize)):batchChoice.view(stageSelectionKey(doc),batchMaximum);
   if(selected.objectRows&&kind==='image'&&!regenerationPreview&&!imageSchedule._imageRegeneration){
@@ -1517,7 +1573,7 @@
  const autoRecoveryPaused=new Set();let resumingTask=false;
  function resumeTrackedTask(){const owner=studio.adapter.get();if(owner)bindReload(owner);if(resumingTask||preparingRequest||busy||studio.isBusy()||!owner||autoRecoveryPaused.has(owner._projectId)||!generationStates(owner).some(s=>s.pendingJobId))return;resumingTask=true;Promise.resolve().then(()=>{if(studio.adapter.get()===owner&&!busy&&!studio.isBusy())return owner._assistantPendingTask?resumeAnalysisTask(owner):recoverPendingJob(owner)}).catch(e=>{autoRecoveryPaused.add(owner._projectId);notice.textContent=e.message}).finally(()=>{resumingTask=false;if(!autoRecoveryPaused.has(owner._projectId)&&studio.adapter.get()===owner&&generationStates(owner).some(s=>s.pendingJobId))setTimeout(()=>{if(studio.adapter.get()===owner&&!busy&&!studio.isBusy())resumeTrackedTask()},1500)})}
  const chatViewport=createChatViewport(log);
- function render(){renderBackgroundFiles(studio.adapter.get());if(rejectedOwner&&rejectedOwner!==studio.adapter.get()){rejectedPreview.replaceChildren();rejectedPreview.hidden=true;rejectedOwner=null}liveProgress?.sync();restorePreparedAnalysis();resumeTrackedTask();if(attachment&&attachmentOwner!==studio.adapter.get())clearAttachment();attachmentPreview.querySelector('button').disabled=busy||studio.isBusy();flow.synchronize();renderTiming();if(confirmation&&!confirmationCurrent())confirmation=null;confirmGeneration.hidden=!confirmation?.canConfirm||busy;confirmGeneration.disabled=busy||studio.isBusy();stageUI();choiceButtons.replaceChildren();choiceButtons.hidden=!confirmation?.choices?.length||busy;for(const [index,choice] of (confirmation?.choices||[]).entries()){const button=document.createElement('button');button.type='button';button.textContent=(index+1)+'. '+choice.label;button.title=choice.message;button.disabled=busy||studio.isBusy();button.onclick=()=>{if(!confirmationCurrent()){confirmation=null;notice.textContent='参考内容已改变，请重新说明方案。';render();return}return sendMessage(choiceMessage(choice,index),confirmation)};choiceButtons.append(button)}if(pending&&studio.adapter.get()?._projectId!==pending.owner?._projectId){window.ShijieCanvasComparison?.close();pending=null;notice.textContent='已切换工程，候选保留在原工程的候选记录中。'}else if(pending&&!targetCurrent(studio.adapter.get(),pending.before,pending.selectionIds)){notice.textContent='目标内容已修改，候选已保留；请先恢复生成时目标内容再应用，或下载候选另作素材。';}const messages=flow.messages();chatViewport.update(studio.adapter.get()?._projectId||'$blank',JSON.stringify([messages,streamingText&&busy?streamingText:'',generationStates(studio.adapter.get()).some(s=>s._retiredJobs?.length)]),()=>{if(messages.length){log.replaceChildren();for(const m of messages){const p=document.createElement('p');p.className=m.role;const label=m.role==='user'?'你：':generationStates(studio.adapter.get()).some(s=>s._retiredJobs?.length)&&/原任务.*(?:待取回|须先核对)|待取回的原任务|等待回传[：:]/.test(m.content)?'助手（历史记录，旧等待已解除）：':'助手：';p.textContent=label+(m.role==='user'?conversationText(m):m.content);log.append(p)}}else{log.replaceChildren();const empty=document.createElement('p');empty.className='assistant-empty';empty.textContent='直接告诉我想怎么处理，例如：把这个角色的头单独拆出来。';log.append(empty)}if(streamingText&&busy){const p=document.createElement('p');p.className='assistant assistant-stream';p.textContent=streamingText;log.append(p);}});q('[data-send]').disabled=!input.value.trim()&&!attachment;const waitingWithoutId=unconfirmedReload(studio.adapter.get());q('[data-stop]').hidden=!busy&&!waitingWithoutId&&!generationStates(studio.adapter.get()).some(s=>s.pendingJobId);if(!busy&&!q('[data-stop]').disabled)q('[data-stop]').textContent=waitingWithoutId?'结束本页等待':'停止';input.disabled=false;input.placeholder=busy||studio.isBusy()?'可追加要求，当前任务结束后处理':'说说你想怎么改…可直接粘贴图片';provider.disabled=model.disabled=busy;q('[data-connect]').disabled=busy;const settingsButton=document.getElementById('assistant-model-settings');if(settingsButton)settingsButton.disabled=busy||studio.isBusy();q('[data-scope]').textContent=targetCaption(targetLabel().replace(/^当前对象：/,''));q('[data-scope]').title=q('[data-scope]').textContent;q('[data-preview]').hidden=true;q('[data-apply]').disabled=busy||!pending?.hasChanges;q('[data-apply]').textContent=pending?.incomplete?'确认应用已完成部分':'确认应用';}
+ function render(){renderBackgroundFiles(studio.adapter.get());if(rejectedOwner&&rejectedOwner!==studio.adapter.get()){rejectedPreview.replaceChildren();rejectedPreview.hidden=true;rejectedOwner=null}liveProgress?.sync();restorePreparedAnalysis();resumeTrackedTask();if(attachment&&attachmentOwner!==studio.adapter.get())clearAttachment();attachmentPreview.querySelector('button').disabled=busy||studio.isBusy();flow.synchronize();renderTiming();if(confirmation&&!confirmationCurrent())confirmation=null;confirmGeneration.hidden=!confirmation?.showChatConfirm||!confirmation.canConfirm||busy;confirmGeneration.disabled=busy||studio.isBusy();stageUI();choiceButtons.replaceChildren();choiceButtons.hidden=!confirmation?.choices?.length||busy;for(const [index,choice] of (confirmation?.choices||[]).entries()){const button=document.createElement('button');button.type='button';button.textContent=(index+1)+'. '+choice.label;button.title=choice.message;button.disabled=busy||studio.isBusy();button.onclick=()=>{if(!confirmationCurrent()){confirmation=null;notice.textContent='参考内容已改变，请重新说明方案。';render();return}return sendMessage(choiceMessage(choice,index),confirmation)};choiceButtons.append(button)}if(pending&&studio.adapter.get()?._projectId!==pending.owner?._projectId){window.ShijieCanvasComparison?.close();pending=null;notice.textContent='已切换工程，候选保留在原工程的候选记录中。'}else if(pending&&!targetCurrent(studio.adapter.get(),pending.before,pending.selectionIds)){notice.textContent='目标内容已修改，候选已保留；请先恢复生成时目标内容再应用，或下载候选另作素材。';}const messages=flow.messages();chatViewport.update(studio.adapter.get()?._projectId||'$blank',JSON.stringify([messages,streamingText&&busy?streamingText:'',generationStates(studio.adapter.get()).some(s=>s._retiredJobs?.length)]),()=>{if(messages.length){log.replaceChildren();for(const m of messages){const p=document.createElement('p');p.className=m.role;const label=m.role==='user'?'你：':generationStates(studio.adapter.get()).some(s=>s._retiredJobs?.length)&&/原任务.*(?:待取回|须先核对)|待取回的原任务|等待回传[：:]/.test(m.content)?'助手（历史记录，旧等待已解除）：':'助手：';p.textContent=label+(m.role==='user'?conversationText(m):m.content);log.append(p)}}else{log.replaceChildren();const empty=document.createElement('p');empty.className='assistant-empty';empty.textContent='直接告诉我想怎么处理，例如：把这个角色的头单独拆出来。';log.append(empty)}if(streamingText&&busy){const p=document.createElement('p');p.className='assistant assistant-stream';p.textContent=streamingText;log.append(p);}});q('[data-send]').disabled=!input.value.trim()&&!attachment;const waitingWithoutId=unconfirmedReload(studio.adapter.get());q('[data-stop]').hidden=!busy&&!waitingWithoutId&&!generationStates(studio.adapter.get()).some(s=>s.pendingJobId);if(!busy&&!q('[data-stop]').disabled)q('[data-stop]').textContent=waitingWithoutId?'结束本页等待':'停止';input.disabled=false;input.placeholder=busy||studio.isBusy()?'可追加要求，当前任务结束后处理':'说说你想怎么改…可直接粘贴图片';provider.disabled=model.disabled=busy;q('[data-connect]').disabled=busy;const settingsButton=document.getElementById('assistant-model-settings');if(settingsButton)settingsButton.disabled=busy||studio.isBusy();q('[data-scope]').textContent=targetCaption(targetLabel().replace(/^当前对象：/,''));q('[data-scope]').title=q('[data-scope]').textContent;q('[data-preview]').hidden=true;q('[data-apply]').disabled=busy||!pending?.hasChanges;q('[data-apply]').textContent=pending?.incomplete?'确认应用已完成部分':'确认应用';}
  const timing=createTiming(),timingLabel=document.createElement('p');timingLabel.className='assistant-timing';timingLabel.hidden=true;/* Footer status and the assistant task card share actual progress. */notice.hidden=true;new MutationObserver(()=>{if(timing.read()?.running)renderTiming();else if(notice.textContent)status(notice.textContent+(studio.adapter.get()===timingOwner&&timingLabel.textContent?' · '+timingLabel.textContent:''))}).observe(notice,{childList:true,characterData:true,subtree:true});let timingOwner=null,activePhase='',activeProgress='',splitLocked=false;
  let timingRecord=null;const startTiming=timing.start.bind(timing),stopTiming=timing.stop.bind(timing);timing.start=(generating=false)=>{startTiming(generating);timingRecord={id:crypto.randomUUID(),owner:timingOwner,startedAt:Date.now(),finished:false};};timing.stop=()=>{const result=stopTiming();if(result&&timingRecord&&!timingRecord.finished){timingRecord.finished=true;const message=notice.textContent||activeProgress;api.finishProgress('assistant',message,timingRecord.id,timingRecord.owner);api.recordTiming(timingRecord.owner,{id:timingRecord.id,startedAt:timingRecord.startedAt,endedAt:Date.now(),kind:result.elapsedMs===null?'understanding':'split',totalMs:result.totalMs,understandingMs:result.understandingMs,splitMs:result.elapsedMs,status:/已停止|取消/.test(message)?'cancelled':/失败|未完成|未生成/.test(message)?'failed':result.elapsedMs!==null&&!timingRecord.generatedOwner?'no-delivery':'completed'});}return result;};
 
@@ -1588,7 +1644,7 @@
   }
  }
  async function retainPending(value){try{const record=await window.ShijieCandidateStore?.retain({kind:'scene',candidate:value.candidate,before:value.owner,base:value.before,autoSave:false,completeSplit:value.kind==='split'&&!value.layerSplit&&!value.incomplete});if(record){value.savedCandidateId=record.id;if(timingRecord)timingRecord.generatedOwner=value.owner}}catch(e){notice.textContent='候选已生成但保存失败：'+e.message+'；请点击保存工程重试';status(notice.textContent)}}
- const flow=createFlow({onAnalysisCheckpoint:()=>studio.saveCheckpoint('记录分析回复与方案'),onCheckpoint:async()=>{try{await studio.saveCheckpoint('AI任务完成')}catch(e){notice.textContent='结果仍在页面，但保存失败：'+e.message+'；请重试保存';status(notice.textContent)}},onHistory:(state,owner)=>{owner._assistantChat=state;changed()},get:()=>studio.adapter.get(),ids:selected,attachment:()=>attachment,request:body=>requestAssistant(body,(_,message,text,_partial,meta)=>{activePhase=meta?.status==='queued'?'queued':body.revisePlan?'revision':'understanding';activeProgress=body.revisePlan?'正在更新已有方案…':message||activeProgress;notice.textContent=activeProgress;renderTiming();if(text){streamingText=text;render()}}),onName:(name,before,isCurrent)=>applySemanticTitle({get:()=>studio.adapter.get(),commit:(fn,label)=>studio.adapter.commit(fn,label)},before,name,isCurrent),onReply:(result,meta)=>{streamingText='';const controls=discussionControls(result);confirmation=result?.action==='discuss'&&!meta?.stale&&(controls.canConfirm||controls.choices.length)?{owner:studio.adapter.get(),before:clone(meta.before),ids:meta.ids.slice(),analysisStage:studio.adapter.get()?._annotationLayerPlan?.analysisStage,plan:clone(result),attachment:clone(meta.attachment||null),provider:provider.value,model:model.value,...controls}:null;if(pendingFirstStage){if(confirmation&&!meta?.stale&&confirmation.owner?._projectId===pendingFirstStage.projectId)stageSelect.value=pendingFirstStage.stage;pendingFirstStage=null;}notice.textContent=meta?.stale?'已保留基于修改前标注的讨论回复；请重新分析当前标注后再确认生成。':controls.choices.length?'点击选择想细化的方案，也可以直接补充要求。':controls.canConfirm?(result.planIssues?.length?'方案只完成了一部分，仍有标注待补分析。':'方案已准备，可确认生成或继续补充要求。'):'助手已回复，可继续交流。';render()},execute:executePlan=async(plan,doc,ids,messages,isCurrent,attachment,continueStage=false,wholePlan=false,freshMarked=false)=>{
+ const flow=createFlow({onAnalysisCheckpoint:()=>studio.saveCheckpoint('记录分析回复与方案'),onCheckpoint:async()=>{try{await studio.saveCheckpoint('AI任务完成')}catch(e){notice.textContent='结果仍在页面，但保存失败：'+e.message+'；请重试保存';status(notice.textContent)}},onHistory:(state,owner)=>{owner._assistantChat=state;changed()},get:()=>studio.adapter.get(),ids:selected,attachment:()=>attachment,request:body=>requestAssistant(body,(_,message,text,_partial,meta)=>{activePhase=meta?.status==='queued'?'queued':body.revisePlan?'revision':'understanding';activeProgress=body.revisePlan?'正在更新已有方案…':message||activeProgress;notice.textContent=activeProgress;renderTiming();if(text){streamingText=text;render()}}),onName:(name,before,isCurrent)=>applySemanticTitle({get:()=>studio.adapter.get(),commit:(fn,label)=>studio.adapter.commit(fn,label)},before,name,isCurrent),onReply:(result,meta)=>{streamingText='';const controls=discussionControls(result);confirmation=result?.action==='discuss'&&!meta?.stale&&(controls.canConfirm||controls.choices.length)?{owner:studio.adapter.get(),before:clone(meta.before),ids:meta.ids.slice(),showChatConfirm:!pendingFirstStage&&!meta.annotationScope,analysisStage:studio.adapter.get()?._annotationLayerPlan?.analysisStage,plan:clone(result),attachment:clone(meta.attachment||null),provider:provider.value,model:model.value,...controls}:null;if(pendingFirstStage){if(confirmation&&!meta?.stale&&confirmation.owner?._projectId===pendingFirstStage.projectId)stageSelect.value=pendingFirstStage.stage;pendingFirstStage=null;}notice.textContent=meta?.stale?'已保留基于修改前标注的讨论回复；请重新分析当前标注后再确认生成。':controls.choices.length?'点击选择想细化的方案，也可以直接补充要求。':controls.canConfirm?(result.planIssues?.length?'方案只完成了一部分，仍有标注待补分析。':'方案已准备，可确认生成或继续补充要求。'):'助手已回复，可继续交流。';render()},execute:executePlan=async(plan,doc,ids,messages,isCurrent,attachment,continueStage=false,wholePlan=false,freshMarked=false)=>{
  // Freeze before any rendering, async source preparation, or stage switch can change the control.
  const requestedImageBatch=batchChoice.freeze(stageSelectionKey(doc));
   if(studio.adapter.get()&&!plan.markedScope){delete studio.adapter.get()._assistantPreparedAnalysis;preparedHydrated=null;}
@@ -1901,6 +1957,216 @@
  const applyImage=modelSettingsDialog.querySelector('[data-image-save]'),oldApply=applyImage.onclick;applyImage.onclick=async e=>{await oldApply(e);try{imageChoice=await ShijieSmartSplit.imageProvider();chips()}catch{}};
  const previousRender=render;render=function(){previousRender();showFollowUps();scheduleFollowUps();chips()};chips();void models();void ShijieSmartSplit.imageProvider().then(v=>{imageChoice=v;chips()}).catch(()=>{});
  const composer=document.createElement('div');composer.className='free-assistant-compose';q('[data-scope]').classList.add('assistant-current-target');for(const child of [choiceButtons,q('[data-scope]'),attachmentPreview,input,q('.assistant-send-row'),notice,timingLabel,q('.assistant-media-tools'),q('[data-preview]')])composer.append(child);panel.append(generationPanel,composer);
+ const splitForm=document.createElement('fieldset');
+ splitForm.id='layer-part-panel';splitForm.hidden=true;
+ splitForm.innerHTML='<header><strong>继续拆分</strong><span data-part-source></span></header><div data-part-rows></div><button type="button" data-add-part>＋添加一层</button> <button type="button" class="primary" data-run-parts></button>';
+ document.querySelector('#viewport').parentElement.append(splitForm);
+ const partRows=splitForm.querySelector('[data-part-rows]'),runParts=splitForm.querySelector('[data-run-parts]');
+ let partSource=null;
+ function partTarget(){
+  const ids=studio.roots();
+  return ids.length===1&&studio.adapter.get()?.nodes.find(n=>n.id===ids[0]&&n.type==='image'&&n.src&&n.visible!==false&&!n.versionArchived&&!['imported-source','source-reference'].includes(n.provenance));
+
+ }
+ function updatePartInputs(){
+  runParts.textContent='生成 '+partRows.children.length+' 个图层';
+  runParts.disabled=busy||Array.from(partRows.children).some(field=>!field.value.trim());
+ }
+ function addPart(){
+  const field=document.createElement('input');
+  field.placeholder='第 '+(partRows.children.length+1)+' 层要保留什么';field.setAttribute('aria-label',field.placeholder);
+  field.style.width='100%';field.oninput=updatePartInputs;partRows.append(field);updatePartInputs();
+ }
+ const redraw=document.createElement('section');
+ redraw.className='same-style-redraw';
+ redraw.innerHTML='<button type="button" data-standard>同款重绘</button><span data-standard-name></span><button type="button" data-redraw class="primary"></button><button type="button" data-end>退出同款重绘</button>';
+ splitForm.append(redraw);
+ const standardButton=redraw.querySelector('[data-standard]'),redrawButton=redraw.querySelector('[data-redraw]'),endRedraw=redraw.querySelector('[data-end]'),standardName=redraw.querySelector('[data-standard-name]');
+ let standard=null,standardProject=null;
+ function redrawTargets(doc){
+  const ids=new Set(studio.roots());
+  return (doc?.nodes||[]).filter(n=>ids.has(n.id)&&n!==standard&&n.type==='image'&&n.src&&!n.locked&&!n.hidden&&n.visible!==false&&!n.versionArchived&&!['source-reference','imported-source'].includes(n.provenance));
+ }
+ standardButton.title='用当前选中的图层作标准，再选择要重绘的图层';
+ standardButton.onclick=()=>{const target=partTarget();if(!target)return;standard=target;standardProject=studio.adapter.get();syncPartTarget()};
+ endRedraw.onclick=()=>{standard=null;standardProject=null;syncPartTarget()};
+ // Project a single sycee mesh. All views share the same dimensions and thickness.
+ function ingotGuide(image){
+  const tau=Math.PI*2,segments=24,faces=[];
+  function ring(rx,ry,z,rise=0){
+   return Array.from({length:segments},(_,i)=>{
+    const a=tau*i/segments,c=Math.cos(a);
+    return [rx*c,ry*Math.sin(a),z+rise*c**4];
+   });
+  }
+  function surface(rings){
+   for(let j=1;j<rings.length;j++)for(let i=0;i<segments;i++){
+    const k=(i+1)%segments;
+    const points=[rings[j-1][i],rings[j-1][k],rings[j][k],rings[j][i]];
+    const [a,b,c]=points,u=b.map((v,q)=>v-a[q]),v=c.map((n,q)=>n-a[q]);
+    const normal=[u[1]*v[2]-u[2]*v[1],u[2]*v[0]-u[0]*v[2],u[0]*v[1]-u[1]*v[0]];
+    const shade=.52+.48*Math.max(0,(-.45*normal[0]-.35*normal[1]+.82*normal[2])/(Math.hypot(...normal)||1));
+    faces.push({points,color:'rgb('+[255,204,94].map(n=>Math.round(n*shade)).join(',')+')'});
+   }
+  }
+  surface([ring(.01,.01,-.42),ring(.54,.26,-.42),ring(.66,.37,-.35,.06),ring(.85,.46,-.23,.22),ring(.98,.51,.01,.48),ring(1,.49,.12,.55),ring(.98,.465,.13,.54),ring(.94,.445,.09,.50),ring(.76,.37,-.14,.28),ring(.01,.01,-.24)]);
+  surface(Array.from({length:9},(_,i)=>{const a=i*Math.PI/16;return ring(.51*Math.cos(a),.38*Math.cos(a),-.15+.59*Math.sin(a))}));
+  // The guide mark occupies the centre of the broad outer wall, in model space.
+  // Sorting it with the mesh makes the placement foreshorten and disappear at the back.
+  for(let i=0;i<6;i++){
+   const a=-Math.PI/2+(i-3)*.085,b=a+.085;
+   const onWall=(angle,upper)=>[(upper ? .95 : .86)*Math.cos(angle),(upper ? .49 : .472)*Math.sin(angle),upper ? -.04 : -.19];
+   faces.push({points:[onWall(a,false),onWall(b,false),onWall(b,true),onWall(a,true)],color:'#409bad'});
+  }
+  const canvas=document.createElement('canvas');canvas.width=image.naturalWidth;canvas.height=image.naturalHeight;
+  const ctx=canvas.getContext('2d',{willReadFrequently:true});ctx.drawImage(image,0,0);
+  const rgba=ctx.getImageData(0,0,canvas.width,canvas.height).data;
+  let l=canvas.width,t=canvas.height,r=-1,b=-1;
+  for(let y=0;y<canvas.height;y++)for(let x=0;x<canvas.width;x++)if(rgba[(y*canvas.width+x)*4+3]>100){
+   l=Math.min(l,x);r=Math.max(r,x);t=Math.min(t,y);b=Math.max(b,y);
+  }
+  if(r<l)throw Error('目标元宝没有可识别的轮廓');
+  const w=r-l+1,h=b-t+1,small=document.createElement('canvas'),scale=40/Math.max(w,h);
+  small.width=Math.max(1,Math.round(w*scale));small.height=Math.max(1,Math.round(h*scale));
+  const sc=small.getContext('2d',{willReadFrequently:true});sc.drawImage(canvas,l,t,w,h,0,0,small.width,small.height);
+  const evidence=sc.getImageData(0,0,small.width,small.height).data;
+  function draw(c,x,y,width,height,yaw,pitch,roll){
+   const rad=Math.PI/180,ca=Math.cos(yaw*rad),sa=Math.sin(yaw*rad),ce=Math.cos(pitch*rad),se=Math.sin(pitch*rad),cr=Math.cos(roll*rad),sr=Math.sin(roll*rad);
+   let left=Infinity,top=Infinity,right=-Infinity,bottom=-Infinity;
+   const polygons=faces.map(face=>{
+    const points=face.points.map(([u,v,z])=>{
+     const across=u*ca+v*sa,forward=u*sa-v*ca,down=forward*se-z*ce;
+     const px=across*cr-down*sr,py=across*sr+down*cr;
+     left=Math.min(left,px);right=Math.max(right,px);top=Math.min(top,py);bottom=Math.max(bottom,py);
+     return [px,py,forward*ce+z*se];
+    });
+    return {points,color:face.color,depth:points.reduce((sum,p)=>sum+p[2],0)};
+   }).sort((a,b)=>a.depth-b.depth);
+   const zoom=Math.min(width/(right-left),height/(bottom-top));
+   const dx=x+(width-(right+left)*zoom)/2,dy=y+(height-(bottom+top)*zoom)/2;
+   c.clearRect(0,0,c.canvas.width,c.canvas.height);
+   for(const face of polygons){
+    c.beginPath();face.points.forEach(([px,py],i)=>{if(i)c.lineTo(dx+px*zoom,dy+py*zoom);else c.moveTo(dx+px*zoom,dy+py*zoom)});
+    c.closePath();c.fillStyle=c.strokeStyle=face.color;c.fill();c.lineWidth=.45;c.stroke();
+   }
+  }
+  let best=Infinity,pose;
+  for(const yaw of [-70,-40,0,40,70])for(const pitch of [8,28,48])for(const roll of [-40,-20,0,20,40]){
+   draw(sc,0,0,small.width,small.height,yaw,pitch,roll);
+   const pixels=sc.getImageData(0,0,small.width,small.height).data;let error=0;
+   for(let i=0;i<pixels.length;i+=4){
+    error+=Math.abs(evidence[i+3]-pixels[i+3]);
+    if(evidence[i+3]>128&&pixels[i+3]>128)error+=.3*Math.abs(evidence[i+1]-pixels[i+1]);
+   }
+   if(error<best){best=error;pose=[yaw,pitch,roll]}
+  }
+  draw(ctx,l,t,w,h,...pose);
+  return canvas.toDataURL('image/png');
+ }
+ redrawButton.onclick=async()=>{
+  const owner=studio.adapter.get(),master=standard,targets=redrawTargets(owner);
+  if(!master||!targets.length||busy||studio.isBusy())return;
+  const sources=new Map([master,...targets].map(n=>[n,n.src])),finished=new Map(),taskId=crypto.randomUUID();
+  const current=()=>studio.adapter.get()===owner&&[...sources].every(([n,src])=>owner.nodes.includes(n)&&n.src===src);
+  const progress=message=>api.reportProgress({owner,source:'assistant',taskId,phase:'generation',message,running:true});
+  busy=true;splitForm.disabled=true;let message='';
+  try{
+   for(const [index,n] of targets.entries()){
+    if(!current())throw Error('工程或图层已改变');
+    const label='同款重绘 '+(index+1)+'/'+targets.length+' · '+n.name;
+    progress(label);
+    const im=new Image();im.src=n.src;await im.decode();
+    const isIngot=/元宝/.test(master.name)&&/元宝/.test(n.name);
+    const poseImage=isIngot?ingotGuide(im):n.src;
+    const scene=ShijieImageGeneration.syntheticScene(poseImage,im.naturalWidth,im.naturalHeight);
+    const prompt=(isIngot?'第一张是按目标视角投影的立体元宝体块草模，仅参考它的空间透视和近远遮挡。青色定位块标出宽面外壁正中的固定纹饰区域，只在定位块可见的部分绘制标准件卷纹。它随曲面透视收窄、遮挡或完全消失，端部、内壁和圆锭留素金。成品去掉青色。最终材质、倒角、雕花和结构细节取自第二张标准件。':'')+'第一张图决定物体的视角、朝向、倾斜、画幅内的位置和占比。第二张图是唯一款式标准。把同一个立体物体转到第一张的角度重新绘制，保持标准件的结构比例、厚度、材质和装饰，按目标透视处理遮挡。轮廓只约束大致方向，纠正畸形，禁止平面拉伸、扭曲或照搬标准件视角。沿用场景光源，按新视角重算反光。只输出完整单件，保持透明背景。';
+    const out=await ShijieSmartSplit.replaceImage(scene,{targetId:'generated-image',prompt,reference:{src:sources.get(master)}},(_,msg)=>progress(label+' '+(msg||'')));
+    try{
+     const src=out?.nodes?.find(x=>x.id==='generated-image')?.src;
+     if(!src||src===n.src||src===poseImage)throw Error('没有收到新图');
+     const result=new Image();result.src=src;await result.decode();
+     if(result.naturalWidth!==im.naturalWidth||result.naturalHeight!==im.naturalHeight)throw Error('候选画幅与目标不一致');
+     finished.set(n,src);
+    }finally{ShijieSmartSplit.releaseSession(out)}
+   }
+  }catch(e){message=e.message}
+  finally{busy=false;splitForm.disabled=false;message=(message?message+'。':'')+'已生成 '+finished.size+'/'+targets.length+' 层';api.finishProgress('assistant',message,taskId,owner);status(message);syncPartTarget()}
+  if(!finished.size||!current())return;
+  try{
+   const candidate=clone(owner);
+   for(const n of candidate.nodes.slice()){
+    const source=targets.find(t=>t.id===n.id),src=finished.get(source);
+    if(!src)continue;
+    const next={...n,id:crypto.randomUUID(),name:n.name+' · 同款重绘',src,visible:true,locked:false};
+    n.visible=false;
+    candidate.nodes.splice(candidate.nodes.indexOf(n)+1,0,next);
+    const group=candidate.groups?.find(g=>g.children.includes(n.id));
+    if(group)group.children.splice(group.children.indexOf(n.id)+1,0,next.id);
+   }
+   const record=await ShijieCandidateStore.retain({kind:'scene',candidate,before:owner,base:owner});
+   await ShijieCandidateStore.preview(record);
+  }catch(error){status('同款重绘候选：'+error.message)}
+
+ };
+ function syncPartTarget(){
+  const doc=studio.adapter.get(),target=partTarget();
+  if(standardProject!==doc||!doc?.nodes.includes(standard)){standard=null;standardProject=null}
+  splitForm.hidden=!target&&!standard;
+  for(const field of [splitForm.querySelector('header'),partRows,runParts,splitForm.querySelector('[data-add-part]')])field.hidden=!!standard;
+  standardButton.hidden=!!standard;
+  standardName.hidden=redrawButton.hidden=endRedraw.hidden=!standard;
+  if(standard){
+   const count=redrawTargets(doc).length;
+   standardName.textContent='标准 · '+standard.name;
+   redrawButton.textContent=count?'重绘所选（'+count+'）':'请选择要重绘的图层';
+   redrawButton.disabled=busy||!count;
+  }
+  if(!target){partSource=null;return}
+  if(target!==partSource){
+   if(target.id!==partSource?.id){partRows.replaceChildren();addPart();addPart()}
+   partSource=target;
+  }
+  splitForm.querySelector('[data-part-source]').textContent=target.name;
+ }
+ const partSelectionObserver=new MutationObserver(syncPartTarget);
+ partSelectionObserver.observe(document.querySelector('#layer-list'),{childList:true,subtree:true,attributes:true,attributeFilter:['class','aria-selected']});
+ splitForm.querySelector('[data-add-part]').onclick=addPart;
+ runParts.onclick=async()=>{
+  const owner=studio.adapter.get(),source=partSource,parts=Array.from(partRows.children,field=>field.value.trim());
+  if(!source||source!==partTarget()||busy||studio.isBusy()||parts.some(value=>!value))return;
+  const original=source.src,taskId=crypto.randomUUID(),results=[];
+  const progress=message=>api.reportProgress({owner,source:'assistant',taskId,phase:'generation',message,running:true});
+  let message='拆分未完成';
+  try{
+   busy=true;splitForm.disabled=true;progress('准备拆分所选图层…');
+   const image=new Image();image.src=original;await image.decode();
+   for(const [index,part] of parts.entries()){
+    if(studio.adapter.get()!==owner||!owner.nodes.includes(source)||source.src!==original)throw Error('来源图层已改变');
+    const scene=ShijieImageGeneration.syntheticScene(original,image.naturalWidth,image.naturalHeight);
+    const label='生成第 '+(index+1)+' / '+parts.length+' 层';progress(label);
+    const prompt='将此图拆为以下透明部件：'+JSON.stringify(parts)+'。本张只生成第'+(index+1)+'层：'+part+'。保持原图坐标、大小、朝向和外观，补齐此部件被遮住的轮廓；其余部件全部去掉，留透明。';
+    const output=await ShijieSmartSplit.replaceImage(scene,{targetId:'generated-image',prompt},(_,msg)=>progress(label+' '+(msg||'')));
+    try{
+     const src=output?.nodes?.find(n=>n.id==='generated-image')?.src;
+     if(!src||src===original)throw Error('没有收到独立部件图片');
+     const node={id:crypto.randomUUID(),type:'image',name:part,src,visible:true,locked:false};
+     for(const key of ['x','y','width','height','rotation','flipX','flipY'])if(key in source)node[key]=source[key];
+     results.push(node);
+    }finally{ShijieSmartSplit.releaseSession(output)}
+   }
+   await studio.adapter.commit(()=>{
+    if(studio.adapter.get()!==owner||!owner.nodes.includes(source)||source.src!==original)throw Error('来源图层已改变');
+    owner.nodes.splice(owner.nodes.indexOf(source)+1,0,...results);
+    const group=owner.groups?.find(g=>g.children?.includes(source.id));
+    if(group)group.children.splice(group.children.indexOf(source.id)+1,0,...results.map(n=>n.id));
+    source.visible=false;
+   },'继续拆分所选图层');
+   studio.sync(false);await studio.saveCheckpoint('保存继续拆分结果');splitForm.hidden=true;
+   message='已添加 '+results.length+' 个部件图层，原层已隐藏。';
+  }catch(error){message=error.message;status(message)}
+  finally{busy=false;splitForm.disabled=false;api.finishProgress('assistant',message,taskId,owner);render();syncPartTarget();updatePartInputs()}
+ };
+ syncPartTarget();
  const divider=document.createElement('div');divider.className='free-assistant-compose-divider';divider.tabIndex=0;
  divider.setAttribute('role','separator');divider.setAttribute('aria-label','调整AI助手输入区高度');divider.setAttribute('aria-orientation','horizontal');
  divider.title='上下拖动调整输入区高度，双击还原';generationPanel.before(queuedHint,confirmGeneration,divider);
@@ -2077,7 +2343,7 @@
   catch(error){task.error=task.stopping?'已停止，已有结果保留。':error.message;status(task.error);throw error}
   finally{clearInterval(clock);task.running=false;if(studio.adapter.get()?._projectId===owner._projectId)paintCurrent()}
  };
- api.refreshTarget=()=>{syncAnnotationAnalysis();const scope=q('[data-scope]');scope.textContent=targetLabel();scope.title=scope.textContent;paintCurrent();if(generationPanel.hidden&&window.ShijieOriginalAnnotations?.currentAction?.())generationPanel.hidden=false};api.openGenerationStages=()=>{showArrangement();render();if(generationPanel.hidden)status('请先标注或准备分层方案');else{generationPanel.scrollIntoView({block:'nearest'});(stageRun.hidden||stageRun.disabled?markControls.querySelector('button:not([hidden]):not(:disabled)'):stageRun)?.focus()}};api.isBusy=()=>busy||preparingRequest||resumingTask;api.stop=()=>q('[data-stop]').onclick();api.sendAnnotations=async(owner,scopeIds=selected(),options={})=>{
+ api.refreshTarget=()=>{syncPartTarget();syncAnnotationAnalysis();const scope=q('[data-scope]');scope.textContent=targetLabel();scope.title=scope.textContent;paintCurrent();if(generationPanel.hidden&&window.ShijieOriginalAnnotations?.currentAction?.())generationPanel.hidden=false};api.openGenerationStages=()=>{showArrangement();render();if(generationPanel.hidden)status('请先标注或准备分层方案');else{generationPanel.scrollIntoView({block:'nearest'});(stageRun.hidden||stageRun.disabled?markControls.querySelector('button:not([hidden]):not(:disabled)'):stageRun)?.focus()}};api.isBusy=()=>busy||preparingRequest||resumingTask;api.stop=()=>q('[data-stop]').onclick();api.sendAnnotations=async(owner,scopeIds=selected(),options={})=>{
  if(busy||studio.isBusy())throw Error('请等待当前AI任务结束');if(!await canStart(owner))return;
  if(studio.adapter.get()!==owner)throw Error('工程已切换，请重新提交');
  if(!window.ShijieOriginalAnnotations||!await ShijieOriginalAnnotations.verifiedPayload(owner,scopeIds))throw Error('请先完成原画标注');

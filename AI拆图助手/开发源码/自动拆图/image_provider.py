@@ -278,8 +278,8 @@ def expects_opaque_material(layer):
  """Only opt confirmed solid subjects into near-opaque interior repair."""
  text=' '.join(str(layer.get(k) or '') for k in ('name','extractionBrief','instruction'))
  if layer.get('opacity',1) != 1:return False
- if any(word in text for word in ('半透明','透明材质','玻璃','薄纱','烟雾','雾气','光晕','发光体','透明度渐变')):return False
- return any(word in text for word in ('不透明实体','金属','银框','金框','底板','勋章','徽章','人物','女王','盔甲','木质','石质','陶瓷','塑料','皮革'))
+ if any(word in text for word in ('半透明','透明材质','玻璃','薄纱','烟雾','雾气','光晕','发光体','透明度渐变','火焰','流焰','光效','投影','阴影素材')):return False
+ return any(word in text for word in ('不透明实体','金属','银框','金框','底板','勋章','徽章','人物','女王','盔甲','木质','石质','陶瓷','塑料','皮革','虎身','老虎','头部','胡须','手臂','胳膊','元宝','铜钱','披风','衣袍','下摆'))
 
 def repair_opaque_interior(image,*,expected_opaque=False):
  """Restore a confirmed solid material's near-opaque interior only.

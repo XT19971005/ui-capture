@@ -225,3 +225,16 @@ body.original-mark-active #free-assistant>#generation-arrangement:not([data-expl
 #free-assistant #generation-arrangement [data-mark-name]{display:none!important}
 
 #free-assistant .assistant-queued-note{flex:none;max-height:70px;overflow:auto;white-space:pre-line;overflow-wrap:anywhere;margin:4px 12px;color:#c6b9dc;font-size:12px}
+
+main:has(> #layer-part-panel){position:relative}
+#layer-part-panel{position:absolute;right:10px;top:125px;z-index:12;box-sizing:border-box;width:min(280px,90%);max-height:65%;overflow:auto;margin:0;padding:12px;background:#202330;color:#eee;border:1px solid #474354;border-radius:12px}
+#layer-part-panel header{display:flex;align-items:center;gap:10px;border-bottom:1px solid #403d4a;padding-bottom:8px}
+#layer-part-panel [data-part-source]{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#layer-part-panel [data-part-rows]{display:grid;gap:6px;margin:10px 0}
+#layer-part-panel[hidden],body:has(#original-annotations:not([hidden])) #layer-part-panel,body:has(.app-header.workflow-active) #layer-part-panel,body.interaction-mode #layer-part-panel{display:none}
+
+#layer-part-panel .same-style-redraw{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:8px}
+#layer-part-panel .same-style-redraw span{width:100%;overflow-wrap:anywhere}
+#layer-part-panel [hidden]{display:none}
+
+body:has(#layer-part-panel:not([hidden])) .assistant-generation-stages:not([data-single-running="true"]) { display: none !important; }

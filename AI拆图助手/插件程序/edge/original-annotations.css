@@ -69,7 +69,7 @@ body.unified-workbench .app-header>#assistant-toggle:hover{background:#3c3151!im
 #original-annotations .original-auto-actions button{padding:6px}
 #original-annotations .original-mark-legend{max-height:135px;min-height:0}
 #original-annotations .original-mark-legend button{padding:7px}
-#original-annotations [data-add-color]{width:100%;border-style:dashed;color:#d5c7ee}
+#original-annotations [data-add-color]{width:100%;border-style:solid;background:#8974d9;border-color:#a492ef;color:#fff;font-weight:600}
 #original-annotations footer{position:sticky;bottom:0;z-index:2;display:grid;grid-template-columns:1fr 1fr;padding:8px 0;align-items:start}
 #original-annotations footer [data-clear]{color:#efacb4;width:100%}
 #original-annotations .annotation-resource-summary{line-height:1.4}
@@ -375,15 +375,15 @@ main:has(.split-canvas-tools .canvas-task-progress:not([hidden])>#cancel)>#image
 .split-canvas-tools.compact-progress>.canvas-task-progress:not([hidden]){flex-wrap:wrap;padding:6px 8px}
 .split-canvas-tools.compact-progress>.canvas-task-progress>div{flex-wrap:wrap}
 
-#original-annotations header>.annotation-label-visibility{display:inline-flex;align-items:center;gap:6px;flex-shrink:0;font-size:12px;color:#c3bfd0}
-#original-annotations header>.annotation-label-visibility input{
+#original-annotations .annotation-label-visibility{display:inline-flex;align-items:center;gap:6px;flex-shrink:0;font-size:12px;color:#c3bfd0}
+#original-annotations .annotation-label-visibility input{
  appearance:none;position:relative;width:26px;height:16px;padding:0;border:1px solid #62606c;border-radius:12px;background:#373741;cursor:pointer
 }
-#original-annotations header>.annotation-label-visibility input::after{
+#original-annotations .annotation-label-visibility input::after{
  content:'';position:absolute;left:2px;top:2px;width:10px;height:10px;border-radius:50%;background:#c6c3cf
 }
-#original-annotations header>.annotation-label-visibility input:checked{background:#795aa9;border-color:#9276c2}
-#original-annotations header>.annotation-label-visibility input:checked::after{left:12px;background:#fff}
+#original-annotations .annotation-label-visibility input:checked{background:#795aa9;border-color:#9276c2}
+#original-annotations .annotation-label-visibility input:checked::after{left:12px;background:#fff}
 body.split-canvas-layout #original-annotations .mark-inline-options footer.annotation-edit-actions{
  display:flex;align-items:center;justify-content:space-between;gap:8px;border-block-start:1px solid #393944;padding:5px 0 0;
 }

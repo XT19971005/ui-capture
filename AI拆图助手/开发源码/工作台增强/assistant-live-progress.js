@@ -73,9 +73,22 @@
   const saved=sourceId?storedTiming(timingKey+'.'+sourceId):null;
   const records=new Map(),history=Array.isArray(doc._aiTimingHistory)?doc._aiTimingHistory:[];
   const covered=history.filter(r=>generationKinds.has(r.kind)&&Number.isFinite(r.startedAt));
+  // Older automatic splits recorded analysis and generation as adjacent timers.
+  // Only join an immediate handoff with a matching backend split receipt.
+  let previous=null;
   for(const r of history){
    const value=generationTiming(r);
-   if(value)records.set(r.id??value.endedAt,value);
+   if(value){
+    const gap=r.startedAt-previous?.endedAt;
+    if(r.kind==='split'&&value.understandingMs===0&&previous?.kind==='understanding'&&previous.status==='completed'&&
+       milliseconds(previous.understandingMs)!==null&&gap>=0&&gap<=250&&
+       doc.recognition?.splitTimings?.some?.(t=>Math.abs(Date.parse(t.completedAt)-value.endedAt)<=250&&Math.abs(t.splitMs-value.splitMs)<=250)){
+     value.understandingMs=previous.understandingMs;
+     value.totalMs+=previous.understandingMs;
+    }
+    records.set(r.id??value.endedAt,value);
+   }
+   previous=r;
   }
   const ends=new Set([...records.values()].map(v=>v.endedAt));
   if(saved&&!ends.has(saved.endedAt)){records.set('saved',saved);ends.add(saved.endedAt)}
