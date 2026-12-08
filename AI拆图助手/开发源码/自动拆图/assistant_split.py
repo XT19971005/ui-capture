@@ -199,7 +199,7 @@ def generate(body,home,cancelled,progress,on_scene=None,download_dir=None):
  install(body.get('annotations'),source,structure)
  from incremental_assets import extract_once
  nodes=copy.deepcopy(body.get('completed',[]));by_index={n['_generationPlanIndex']:n for n in nodes};nodes.sort(key=lambda n:n['_generationPlanIndex']);image_requests=0;vector_warnings=[]
- from resource_reuse import image_links,statistics as reuse_statistics
+ from resource_reuse import image_links,group_statistics as reuse_statistics
  background_downloads={}
  image_refs,image_sources,image_groups=image_links(body['layers'],body.get('annotations'))
  source_hash=hashlib.sha256(body['image'].encode()).hexdigest()
@@ -219,7 +219,7 @@ def generate(body,home,cancelled,progress,on_scene=None,download_dir=None):
    node['_objectLocation']={'box':copy.deepcopy(layer['box']),'sourceHash':source_hash,'width':body['width'],'height':body['height']}
   node['_generationPlanIndex']=index;node['_generationPlanToken']=stamp;by_index[index]=node;nodes[:]=[by_index[i] for i in sorted(by_index)]
  def partial_scene():
-  scene={'format':'shijie-scene','version':2,'title':body['title'],'width':body['width'],'height':body['height'],'source':body['image'],'originalSource':body['image'],'comparisonSource':body['image'],'background':None,'nodes':copy.deepcopy(nodes),'groups':phase_groups(body['layers'],nodes),'edges':[],'_partial':True,'_generationStage':{'token':stamp,'imageRequests':image_requests,'reuseStats':reuse_statistics(body['layers'],nodes,body.get('annotations'))},'recognition':{'extractionStatus':'INCOMPLETE','reviewStatus':'NOT_REVIEWED','assistantDirected':True,'requestedLayers':copy.deepcopy(body['layers']),'vectorReviewWarnings':copy.deepcopy(vector_warnings),'pendingLayers':copy.deepcopy([layer for i,layer in enumerate(body['layers']) if i not in by_index]),'timing':{'completedAt':datetime.now(timezone.utc).isoformat(),'elapsedMs':round((time.monotonic()-started)*1000)}}}
+  scene={'format':'shijie-scene','version':2,'title':body['title'],'width':body['width'],'height':body['height'],'source':body['image'],'originalSource':body['image'],'comparisonSource':body['image'],'background':None,'nodes':copy.deepcopy(nodes),'groups':phase_groups(body['layers'],nodes),'edges':[],'_partial':True,'_generationStage':{'token':stamp,'imageRequests':image_requests,'reuseStats':reuse_statistics(image_groups,nodes)},'recognition':{'extractionStatus':'INCOMPLETE','reviewStatus':'NOT_REVIEWED','assistantDirected':True,'requestedLayers':copy.deepcopy(body['layers']),'vectorReviewWarnings':copy.deepcopy(vector_warnings),'pendingLayers':copy.deepcopy([layer for i,layer in enumerate(body['layers']) if i not in by_index]),'timing':{'completedAt':datetime.now(timezone.utc).isoformat(),'elapsedMs':round((time.monotonic()-started)*1000)}}}
   attach_downloads(scene)
   return scene
  def attach_downloads(scene):
@@ -470,7 +470,7 @@ def generate(body,home,cancelled,progress,on_scene=None,download_dir=None):
  attach_downloads(result)
  if len(nodes)<len(body['layers']):
   result['_partial']=True;result['recognition'].update(extractionStatus='INCOMPLETE',pendingLayers=copy.deepcopy([layer for i,layer in enumerate(body['layers']) if i not in by_index]))
- result['_generationStage']={'stage':body.get('stage','all'),'completed':len(nodes),'total':len(body['layers']),'imageRequests':image_requests,'reuseStats':reuse_statistics(body['layers'],nodes,body.get('annotations')),'token':stamp}
+ result['_generationStage']={'stage':body.get('stage','all'),'completed':len(nodes),'total':len(body['layers']),'imageRequests':image_requests,'reuseStats':reuse_statistics(image_groups,nodes),'token':stamp}
  if body.get('backgroundOnly') and nodes and not nodes[0].get('positionReviewRequired') and not nodes[0].get('backgroundExtent'):
   result.update(width=nodes[0]['width'],height=nodes[0]['height'],source=nodes[0]['src'],comparisonSource=nodes[0]['src'],originalSource=nodes[0]['src'],originalSize={'width':nodes[0]['width'],'height':nodes[0]['height']})
  if any(n.get('boundaryReviewRequired') or n.get('positionReviewRequired') for n in nodes):

@@ -30,7 +30,7 @@ def register_asset(target,reference_side,origin):
 
 def extract(source,layer,assets,cancelled,on_status,annotations=None,structure=None):
  from image_provider import CLIENT,settings,expects_opaque_material
- from reference_fidelity import COLOR_PRESERVATION
+ from reference_fidelity import DETAIL_REDRAW
  with Image.open(source) as raw:original=raw.convert('RGBA')
  w,h=original.size
  from asset_resolution import prepare_reference,resolution_prompt,apply_resolution,pad_reference_minimum
@@ -43,11 +43,11 @@ def extract(source,layer,assets,cancelled,on_status,annotations=None,structure=N
   allowed_ratios=[] if config['model'].startswith('gpt-image-') and 'width' in props and 'height' in props else props.get('aspect_ratio',{}).get('enum')
  frame=prepare_reference(original,layer,reference,allowed_ratios=allowed_ratios)
  rw,rh=frame['sourceCanvasSize']
- prompt=COLOR_PRESERVATION+'只提取并补全指定独立部件：'+layer['extractionBrief']+'。'+resolution_prompt(frame)
+ prompt=DETAIL_REDRAW+'只提取并补全指定独立部件：'+layer['extractionBrief']+'。'+resolution_prompt(frame)
  if layer.get('layerStyle'):prompt+='外挂投影、发光与描边另由原生图层样式重建，不烘焙进底稿；主体内部材质光照保留。'
  if layer.get('_otherLayers'):prompt+='其它对象仅供排除，不混入当前主体：'+'；'.join(str(item.get('name','')) for item in layer['_otherLayers'])
- prompt+='第一张是高清局部参考，第二张是完整干净原图；以原图的外观和比例为准，额外标注图仅供定位。'
- images=[reference,Path(source)];repair_reference=None;context_reference=None;marked_reference=None
+ prompt+='第一张是从原图裁出并放大的定位参考，第二张是完整干净原图。按原图的风格、轮廓、比例和光源重新绘制成独立成品。在目标输出尺寸重新刻画可辨认的材质分界、高光形状和细边缘，保留原有柔和渐变；不要照搬放大参考的插值模糊，也不要用全图锐化、加粗描边或额外纹理制造清晰感。眼部素材尤其要保留原图视线、瞳孔与虹膜的边界及高光位置。额外标注图仅供定位。'
+ images=[reference,Path(source)];repair_reference=None;context_reference=None;marked_reference=None;detail_context=None
  nano=config.get('provider')=='aimake' and config.get('model','').startswith('nano-banana')
  try:
   if nano:
@@ -73,14 +73,28 @@ def extract(source,layer,assets,cancelled,on_status,annotations=None,structure=N
    if nano:pad_reference_minimum(repair_reference,repair_reference)
    images.append(repair_reference)
    prompt+='最后一张是本次返修前的完整底稿，只修复已经指出的问题，保留正确身份、姿势及已补全结构；仍按高清独立画幅输出，不把旧低分辨率直接放大冒充新细节。'
-  if nano and repair_reference and marked_reference:
+  if nano:
    ref_key=next((key for key in ('input_images','ref_images') if key in props),None)
-   maximum=props.get(ref_key,{}).get('maxItems',3 if config['model']=='nano-banana' else 14)
-   if len(images)>maximum:
+   maximum_refs=props.get(ref_key,{}).get('maxItems',3 if config['model']=='nano-banana' else 14)
+   if repair_reference and marked_reference and len(images)>maximum_refs:
     # Keep the clean target, marked full context and repair asset when the model accepts three references.
     images.pop(1)
+  # Small crops describe shape but omit the surrounding material and lighting.
+  # Supply a clean local context alongside them when the provider has room.
+  crop_left,crop_top,crop_right,crop_bottom=frame['sourceCrop']
+  crop_side=max(crop_right-crop_left,crop_bottom-crop_top)
+  if crop_side<=160 and (not nano or len(images)<maximum_refs):
+   margin=max(64,crop_side)
+   context_box=(max(0,crop_left-margin),max(0,crop_top-margin),min(w,crop_right+margin),min(h,crop_bottom+margin))
+   if context_box!=(0,0,w,h):
+    detail_context=assets/(layer['id']+'_局部材质上下文.png')
+    with original.crop(context_box) as detail_image:detail_image.save(detail_context)
+    if nano:pad_reference_minimum(detail_context,detail_context)
+    images.append(detail_context)
+    prompt+='最后一张为目标周边干净原画，用来对照相邻部件的立体刻画、边缘软硬和光照。第一张只定位目标形状；请逐处重绘可见的模糊结构，保持表情与比例，达到周边清晰部件的刻画精度。周边部件不要画入独立素材。'
   record=CLIENT.generate(prompt,images,target,transparent=True,cancelled=cancelled,on_status=on_status,allow_identity_change=False,opaque_subject=expects_opaque_material(layer))
  finally:
+  if detail_context:detail_context.unlink(missing_ok=True)
   reference.unlink(missing_ok=True)
   if repair_reference:repair_reference.unlink(missing_ok=True)
   if context_reference:context_reference.unlink(missing_ok=True)

@@ -197,7 +197,7 @@ body.split-canvas-layout .app-header #studio-recovery-state{min-width:0!importan
 
 /* Tool positions follow the visible canvas when either sidebar changes width. */
 #original-annotations .mark-tool-dock{
- position:fixed;transform:translateX(-50%);z-index:5;box-sizing:border-box;
+ position:fixed;z-index:5;box-sizing:border-box;
  display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:7px;
  width:max-content;padding:5px 7px;border:1px solid #484250;border-radius:15px;
  background:#20212b;box-shadow:0 4px 14px #0004;
@@ -248,9 +248,12 @@ body.split-canvas-layout:not(.interaction-mode).unified-workbench .app-header.si
 body.split-canvas-layout:not(.interaction-mode) .app-header>.brand,
 body.split-canvas-layout:not(.interaction-mode) .app-header>.workspace-switch,
 body.split-canvas-layout:not(.interaction-mode) .app-header>#assistant-toggle{order:0;flex:none}
-body.split-canvas-layout:not(.interaction-mode) main>.split-workflow{
- position:absolute;left:50%;bottom:calc(anchor(--split-canvas bottom) + 14px);transform:translateX(-50%);z-index:20;
- max-width:calc(100% - 16px);padding:6px 9px;border-radius:16px;box-shadow:0 4px 14px #0004;
+.split-canvas-tools>.split-workflow{
+ grid-area:2/1/3/-1;justify-self:start;pointer-events:auto;
+ max-width:100%;padding:4px 6px;border-radius:14px;box-shadow:0 4px 14px #0004;
+}
+body.split-canvas-layout .split-canvas-tools>.split-workflow button{
+ min-height:46px;font-size:17px!important;padding:7px 14px;
 }
 #original-annotations .mark-tool-dock>.split-workflow{
  padding:0 8px 0 0;border:0;border-right:1px solid #45404f;border-radius:0;background:transparent;
@@ -266,8 +269,9 @@ body.split-canvas-layout .split-workflow button,
  font-size:14px;font-weight:600;line-height:1.3;padding:6px 13px;border-radius:10px;
 }
 body.split-canvas-layout .split-workflow svg{width:19px;height:19px}
-#original-annotations .mark-tool-dock{padding:6px 9px;gap:9px;border-radius:16px}
-#original-annotations .mark-tool-dock [data-tool]{min-width:40px;width:40px;height:40px;padding:0}
+#original-annotations .mark-tool-dock{padding:4px 6px;gap:7px;border-radius:14px}
+#original-annotations .mark-tool-dock button{min-height:46px;font-size:16px}
+#original-annotations .mark-tool-dock [data-tool]{min-width:44px;width:44px;height:46px;padding:0}
 .mark-tool-dock svg{width:21px;height:21px}
 #original-annotations [data-direct-marked-image]{min-height:34px;font-size:13px;padding:5px 10px;border-radius:8px}
 @media(max-width:900px){
@@ -415,3 +419,8 @@ body.split-canvas-layout #original-annotations .mark-inline-options footer butto
 #annotation-clear-question{flex:1;white-space:nowrap;font-size:12px}
 #annotation-clear-confirm button{padding:4px 8px;font-size:12px}
 #annotation-clear-confirm [data-confirm-clear]{border-color:#78505e;background:#45303b;color:#ffd6df}
+
+/* Screen-positioned split tools belong to the image workspace. Keep its scroll geometry on the canvas. */
+body:has(.app-header.workflow-active) > .workspace{visibility:hidden!important;pointer-events:none!important}
+body:has(.app-header.workflow-active) :is(#original-annotation-badges,#original-annotation-overlay,#original-annotations,.mark-tool-dock,.mark-at-selection,.studio-selection,.studio-marquee,.studio-guide,.studio-menu,#free-assistant,#assistant-toggle,#split-shortcuts,.canvas-task-progress,.split-canvas-tools,[data-action=history]){display:none!important}
+body.interaction-mode :is(#original-annotation-badges,#original-annotation-overlay,#original-annotations,.mark-tool-dock,.canvas-task-progress){display:none!important}

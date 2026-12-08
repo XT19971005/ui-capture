@@ -509,7 +509,7 @@
   const cached=annotationOrderFor(owner,scopeId);if(cached)return cached;
   const signature=A.signature(marks,scopeId),manifest=A.manifest(marks);if(!manifest.length)return null;
   let record;if(manifest.length===1)record=A.parseReply({relations:[],uncertain:[]},marks);else{
-   onProgress('正在确定标注对象的前后遮挡关系…');const body=context(clone(owner),scopeIds,[{role:'user',content:'本次只记录现有标注对象的前后遮挡关系，不分类、不生成、不修改图片或图层。返回action=discuss，layers=[]，nextStep=none，choices=[]。reply必须只包含JSON字符串：{"relations":[{"above":上层原编号,"below":下层原编号}],"uncertain":[无法确定前后的对象原编号]}。按原图实际遮挡确定前后，不按编号、生成顺序或图片文字矢量类型排序。不相交对象无需强加关系；重叠但无法确认时写uncertain，不编造。使用随请求提供的sourceAnnotations清单及原标注编号，不重编号。'}],env.provider,env.model);delete body.layerPlan;
+   onProgress('正在确定标注对象的前后遮挡关系…');const body=context(clone(owner),scopeIds,[{role:'user',content:'本次只记录现有标注对象的前后遮挡关系，不分类、不生成、不修改图片或图层。返回action=discuss，layers=[]，nextStep=none，choices=[]。reply必须只包含JSON字符串：{"relations":[{"above":上层原编号,"below":下层原编号}],"uncertain":[无法确定前后的对象原编号]}。按原图实际遮挡确定前后，不按编号、生成顺序或图片文字矢量类型排序。不相交对象无需强加关系；重叠但无法确认时写uncertain，不编造。使用随请求提供的sourceAnnotations清单及原标注编号，不重编号。逐一检查新旧标注之间相交的轮廓，特别是座椅与乘坐者、身体与肢体，以及文字与底板。'}],env.provider,env.model);body.annotations=clone(marks);delete body.layerPlan;
    const result=await (env.request||ShijieSmartSplit.assistant)(body,(_v,message)=>onProgress(message||'正在确定前后遮挡关系…'));if(result.action!=='discuss'||result.layers?.length)throw Error('层级分析未返回独立遮挡关系，尚未开始生成');record=A.parseReply(result.reply,marks);
   }
   const live=env.get(),current=ShijieOriginalAnnotations.payload(live,scopeIds);if(!isCurrent()||live!==owner||A.signature(current,scopeId)!==signature)throw Error('原图或标注已改变，层级结果未应用；未开始生成');
@@ -518,17 +518,23 @@
   record.signature=signature;record.sourceHash=marks.sourceHash;owner._annotationOrders||={};owner._annotationOrders[scopeId||'$original']=clone(record);env.changed?.();return record;
  }
  function generationOrder(node,task){
-  const states=[task.base?._generationStages,...Object.values(task.base?._generationStagesByType||{}),...Object.values(task.base?._markedGenerationStages||{})].filter(Boolean),state=states.find(s=>s.id===node._generationTask),layer=state?.plan?.layers?.[node._generationPlanIndex]||node;
+  const states=[task.base?._generationStages,...Object.values(task.base?._generationStagesByType||{}),...Object.values(task.base?._markedGenerationStages||{})].filter(Boolean),state=states.find(s=>s.id===node._generationTask),layer=state?.plan?.layers?.[node._generationPlanIndex]||(node._generationTask===task.groupId?task.plan?.layers?.[node._generationPlanIndex]:null)||node;
   const scope=node._generationScope??state?.scope?.node?.id??(node._generationTask===task.groupId?task.scope.node?.id:null)??'$original',name=String(layer.name||node.name||''),type=layer.layerType||node.type;
   const role=layer.assetKind==='background'||node.assetKind==='background'||/整图背景|全屏背景/.test(name)?0:/底板|底框|底色|面板|轨道|容器|圆底|胶囊底|按钮底(?!稿)/.test(name)?1:type==='text'?3:2;
-  return {scope,role};
+  const instruction=String(layer.instruction||'');
+  const removed=/补全被遮挡/.test(instruction)?instruction.match(/移除([^，。；]+)/)?.[1]:'';
+  const foreground=removed?removed.split(/[、和与及]/).map(word=>word.trim()).filter(Boolean):[];
+  return {scope,role,name,foreground};
  }
  function provisionalOrder(a,b,x,y){
   if(x.scope!==y.scope)return null;
   const width=Math.min(a.x+a.width,b.x+b.width)-Math.max(a.x,b.x);
   const height=Math.min(a.y+a.height,b.y+b.height)-Math.max(a.y,b.y);
   const smaller=Math.min(a.width*a.height,b.width*b.height);
-  if(!(width>0&&height>0&&smaller>0&&width*height>=smaller*.45))return null;
+  if(!(width>0&&height>0&&smaller>0))return null;
+  const behind=x.foreground.some(word=>y.name.includes(word)),ahead=y.foreground.some(word=>x.name.includes(word));
+  if(behind!==ahead)return behind?-1:1;
+  if(width*height<smaller*.45)return null;
   if(x.role!==y.role)return Math.sign(x.role-y.role);
   if(x.role===1&&a.width*a.height>smaller*1.8)return -1;
   if(x.role===1&&b.width*b.height>smaller*1.8)return 1;
@@ -691,7 +697,7 @@
  function choiceMessage(choice,index){return '我选择第'+(index+1)+'种「'+choice.label+'」：'+choice.message+'。请结合此前全部要求、原图与角色参考细化这个方案，先不生成。'}
  function annotationRequest(marks,scoped,options={}){
   if(options.compactAnalysis)return '分析标注'+(options.prompt?' · '+String(options.prompt):'');
-  const prefix=(scoped?'只处理当前选中图层“'+scoped.name+'”，不是整张原图。':'')+'默认核对同款复用：造型、颜色、材质、方向与状态一致且有明确同款依据时只制作一份，按原编号各位置独立摆放，数量文字单独处理；不同款不合并，不需要用户勾选复用。默认补全遮挡与画外部分；用户对话中的明确特殊要求优先。';
+  const prefix=(scoped?'只处理当前选中图层“'+scoped.name+'”，不是整张原图。':'')+'默认核对同款复用：造型、颜色、材质、方向与状态一致且有明确同款依据时只制作一份，按原编号各位置独立摆放，数量文字单独处理；不同款不合并，不需要用户勾选复用。默认补全遮挡与画外部分；用户对话中的明确特殊要求优先。用户填写的具体标注名称优先用于确定圈选目标，并保留为图层名称；默认色标名称可按原图识别。';
   if(['vector','text','image'].includes(options.preferredStage))return prefix+'范围为本次全部'+marks.items.filter(i=>i.layerType===options.preferredStage&&i.purpose!=='remove'&&i.strokes?.length).length+'个同类标注，不限于当前选中编号；逐一返回全部原编号的可执行参数，缺失编号明确说明，不以一个对象代替全部。'+'仅分析并准备'+({vector:'矢量图',text:'文字',image:'图片'}[options.preferredStage])+'标注的参数与原生样式，只返回这一类的拆层方案，不重新分析或规划其它类型。原图只作对应位置和遮挡参考。参数齐全后准备执行本类，已有图层保留；'+String(options.prompt||'');
   const extra=String(options.prompt||'').trim()+(['vector','text','image'].includes(options.preferredStage)?'；用户选择先生成'+({vector:'矢量图',text:'文字',image:'图片'}[options.preferredStage])+'，本次仅讨论完整分类方案，确认后仅执行所选阶段，不要自动执行其它类型。':'');
   if(marks.items.some(i=>i.purpose==='remove'))return prefix+'请根据保留/删除标注分析完整对象与遮挡补全，先讨论，不生成、修改或保存工程。保留要求：'+(marks.preserve||'其他对象完整保留')+(extra?'；'+extra:'');
@@ -799,7 +805,12 @@
     let delivery=null,orphan=null;
     for(const r of receipts){
      if(!markStillBound(marks,r.state.scope.annotations,u))continue;
-     const match=r.entries.find(e=>e.u===u&&e.l.name===l.name&&generationKind(e.l)===generationKind(l)&&equal(e.l.box,l.box)&&e.l.instruction===l.instruction&&!!e.l.completeOutsideSource===!!l.completeOutsideSource);
+     let match=r.entries.find(e=>e.u===u&&e.l.name===l.name&&generationKind(e.l)===generationKind(l)&&equal(e.l.box,l.box)&&e.l.instruction===l.instruction&&!!e.l.completeOutsideSource===!!l.completeOutsideSource);
+     // An automatically rewritten description does not invalidate an unchanged, delivered mark.
+     if(!match&&generationKind(l)==='image'&&source.entries.filter(e=>e.u===u).length===1){
+      const prior=r.entries.filter(e=>e.u===u);
+      if(prior.length===1&&generationKind(prior[0].l)==='image')match=prior[0];
+     }
      const required=backgroundLayers({layers:[l]},marks,doc)[0];
      if(match&&required.completeOutsideSource){const old=r.state.completed?.find(n=>n._generationPlanIndex===match.i&&!extentReceipt(n,required));if(old)orphan=old}
      const valid=n=>extentReceipt(n,required)&&n._generationPlanIndex===match.i&&!n.versionArchived&&!n.pendingGeneration&&(n.type!=='image'||n.src)&&!doc._discardedGenerationIds?.includes(n.id);
@@ -953,16 +964,18 @@
    if(running)throw Error('请等待当前对话结束');const owner=env.get(),ids=(binding?.ids||env.ids()).slice();if(project!==owner?._projectId)reset(true);
    if(!text.trim()||text.length>2000)throw Error('请输入2000字以内的要求');
    append({role:'user',content:text.trim()});trimHistory();persistHistory();const before=clone(binding?.before||owner),token=++revision;selectAnnotationScope(before,window.ShijieOriginalAnnotations?.scopeNode(before,ids)?.id||null);let actualAction=false,pendingFailure=null;running=true;
-   try{const body=context(before,ids,messages,provider,model,{outcomes,earlier,...(binding?.queued?{chatMark:binding.chatMark}:{})});if(binding?.priorLayers&&!body.annotations)body.layerPlan={annotations:null,layers:clone(binding.priorLayers)};if(binding?.revisePlan&&body.layerPlan)body.revisePlan=true;if(binding?.analysisStage){body.analysisStage=binding.analysisStage;if(before?._annotationLayerPlan?.analysisStage!==body.analysisStage||!text.trim().startsWith('确认按上一条助手分析方案执行生成候选，'))delete body.layerPlan;}if(binding?.compactAnalysis){body.compactAnalysis=true;if(!binding.compactContinue)delete body.layerPlan;delete body.workspace;}
+   try{const body=context(before,ids,messages,provider,model,{outcomes,earlier,...(binding?.compactAnalysis?{chatMark:null}:binding?.queued?{chatMark:binding.chatMark}:{})});if(binding?.priorLayers&&!body.annotations)body.layerPlan={annotations:null,layers:clone(binding.priorLayers)};if(binding?.revisePlan&&body.layerPlan)body.revisePlan=true;if(binding?.analysisStage){body.analysisStage=binding.analysisStage;if(before?._annotationLayerPlan?.analysisStage!==body.analysisStage||!text.trim().startsWith('确认按上一条助手分析方案执行生成候选，'))delete body.layerPlan;}if(binding?.compactAnalysis){body.compactAnalysis=true;if(!binding.compactContinue)delete body.layerPlan;delete body.workspace;}
     const attachment=body.compactAnalysis?null:binding?.queued?binding.attachment:env.attachment?.();if(attachment)body.attachment=clone(attachment);if(body.annotations&&window.ShijieOriginalAnnotations?.verifiedPayload){const marks=await ShijieOriginalAnnotations.verifiedPayload(before,body.annotationTargetId?[body.annotationTargetId]:[]);if(marks)body.annotations=marks;else throw Error('标注与当前参考图片不匹配，本次未提交；请核对标注，不会去掉标注后继续分析')}if(token!==revision||env.get()?._projectId!==owner?._projectId||!targetCurrent(env.get(),before,ids))throw Error('工程或选区已改变，本次结果未执行');let result=(!binding?.analysisStage&&!binding?.annotationScope&&!attachment&&selectedBackgroundContinuation(before,ids,messages))||await env.request(body);
+    let executeMarkedRequest=false;
     if(!binding?.annotationScope&&body.annotations?.items?.some(i=>i.strokes?.length)&&!body.attachment&&result.action==='extract'){
-     const requested=result,planning=clone(body);planning.analysisStage='image';delete planning.layerPlan;
+     const requested=result,planning=clone(body);delete planning.analysisStage;delete planning.layerPlan;
      const last=planning.messages.findLastIndex(m=>m.role==='user');planning.messages[last].content=('本次已明确要求生成标注图片。请将下面已确认的提取要求转成带原图box坐标的split图层方案，保留用户指定编号和范围，不能生成独立创作图。执行要求：'+requested.instruction+'\n'+planning.messages[last].content).slice(0,4000);
      const planned=await env.request(planning);if(!['split','discuss'].includes(planned.action)||!planned.layers?.length||planned.choices?.length)throw Error('标注拆分尚未返回可落位图层方案，本次未生图；已有图层保留');
-     body.analysisStage='image';result={...planned,action:'split',reference:body.annotationTargetId?'selection':'original',targetIds:body.annotationTargetId?[body.annotationTargetId]:[],reply:requested.reply};
+     executeMarkedRequest=/^(?:好[，, ]*|可以[，, ]*|那就)?(?:直接)?(?:生成|确认生成|开始生成|开始做|出图|执行|提取)(?:标注\s*0?\d+)?[啊吧！!。\s]*$/.test(text.trim())&&!planned.planIssues?.length;
+     delete body.analysisStage;result={...planned,action:'split',reference:body.annotationTargetId?'selection':'original',targetIds:body.annotationTargetId?[body.annotationTargetId]:[],reply:requested.reply};
     }
     let stale=!targetCurrent(env.get(),before,ids);if(token!==revision||env.get()?._projectId!==owner?._projectId||context(before,ids,[],provider,model).image!==body.image||result.action!=='discuss'&&stale)throw Error('工程或选区已改变，本次结果未执行');
-    if(result.action==='split'&&result.layers?.length)result={...result,action:'discuss',nextStep:'confirm',choices:[]};
+    if(result.action==='split'&&result.layers?.length&&!executeMarkedRequest)result={...result,action:'discuss',nextStep:'confirm',choices:[]};
     if(binding?.annotationScope&&result.action!=='discuss'){throw Error('标注方案准备阶段返回了其它操作，尚未生成；不会改做未选择的类型');}
     let previousPlan=equal(before?._annotationLayerPlan?.layers,result.layers)?clone(before?._annotationLayerPlan?.previousPlan||null):null;let previousScope=equal(before?._annotationLayerPlan?.layers,result.layers)?clone(before?._annotationLayerPlan?.previousScope||null):null,previousOffset=clone(before?._annotationLayerPlan?.previousOffset||null);const retainedText=[];if(!stale&&body.analysisStage&&result.layers?.length){const coverage=stageCoverage(body.annotations,result.layers,body.analysisStage);if(coverage.missing.length&&!result.planIssues?.length)result.planIssues=coverage.missing.map(name=>({index:-1,name,reason:'尚未提供可执行参数'}));previousPlan=retainCategoryLayers(before,result,body.annotations,body.analysisStage,body.image,body.annotationTargetId||null)||previousPlan;previousScope=result._previousScope||previousScope;previousOffset=result._previousOffset||previousOffset;}
     if(!stale&&body.annotations&&result.action==='discuss'&&!result.layers?.length){selectAnnotationScope(env.get(),body.annotationTargetId||null);delete before._annotationLayerPlan;delete env.get()._annotationLayerPlan;}
@@ -1233,7 +1246,7 @@
  const batchBody=generationPanel.querySelector('#assistant-batch-controls');
  const analyzeAnnotations=document.createElement('button');
  analyzeAnnotations.type='button';analyzeAnnotations.dataset.analyzeAnnotations='';analyzeAnnotations.disabled=true;
- analyzeAnnotations.textContent='分析标注';analyzeAnnotations.title='一次为当前原图或图层的全部标注准备拆分方案';
+ analyzeAnnotations.textContent='分析并生成';analyzeAnnotations.title='一次为当前原图或图层的全部标注准备拆分方案';
  document.querySelector('#original-annotations .original-auto-actions')?.append(analyzeAnnotations);
  let analyzingMarks=false;
  function syncAnnotationAnalysis(){
@@ -1246,15 +1259,46 @@
    (prior.targetId||null)===(context?.targetId||null)&&annotationEqual(prior.annotations,context?.marks));
   analyzeAnnotations.disabled=!units.length||analyzingMarks||context?.blocked||busy||studio.isBusy();
   analyzeAnnotations.dataset.continue=String(canContinue);
-  analyzeAnnotations.textContent=analyzingMarks?'分析中…':ready?'重新分析':canContinue?'补分析':'分析标注';
-  analyzeAnnotations.title=canContinue?'仅补充尚缺的图层参数':'为已标注对象准备可直接拆图的清单';
+  analyzeAnnotations.textContent='分析并生成';
+  analyzeAnnotations.title=canContinue?'仅补充尚缺的图层参数':'分析全部标注，方案齐全后直接生成';
  }
  analyzeAnnotations.onclick=async()=>{
   const context=window.ShijieOriginalAnnotations?.analysisContext?.();
   if(!context||analyzeAnnotations.disabled)return;
   const compactContinue=analyzeAnnotations.dataset.continue==='true';
   analyzingMarks=true;syncAnnotationAnalysis();
-  try{await api.sendAnnotations(context.doc,context.targetId?[context.targetId]:[],{operation:'reference',keepAnnotationPanel:true,compactAnalysis:true,compactContinue})}
+  try{
+   let resume=compactContinue;
+   let previous=resume?(context.doc._annotationLayerPlan?.layers?.length||0):0;
+   const maximum=markedUnits(context.marks).length;
+   let owner=context.doc;
+   for(let batch=0;batch<maximum;batch++){
+    const ready=currentMarkedView(owner,context.marks,context.targetId);
+    if(ready.length>0&&ready.every(e=>e.l))break;
+    await api.sendAnnotations(owner,context.targetId?[context.targetId]:[],{operation:'reference',keepAnnotationPanel:true,compactAnalysis:true,compactContinue:resume});
+    const current=window.ShijieOriginalAnnotations?.analysisContext?.();
+    if(!current||current.doc._projectId!==context.doc._projectId||current.targetId!==context.targetId||!annotationEqual(current.marks,context.marks))break;
+    syncAnnotationAnalysis();
+    if(analyzeAnnotations.dataset.continue!=='true')break;
+    const count=current.doc._annotationLayerPlan?.layers?.length||0;
+    if(count<=previous){
+     notice.textContent='本轮没有补齐新的标注。已准备的方案已保留，可以再次点击「分析并生成」。';
+     status(notice.textContent);
+     break
+    }
+    previous=count;resume=true;owner=current.doc;
+   }
+   const live=window.ShijieOriginalAnnotations?.analysisContext?.();
+   if(!live||live.blocked||live.doc._projectId!==context.doc._projectId||live.targetId!==context.targetId||!annotationEqual(live.marks,context.marks))return;
+   const entries=currentMarkedView(live.doc,live.marks,live.targetId);
+   if(entries.length>0&&entries.every(e=>e.l)){
+    const pending=entries.filter(entry=>!entry.delivery||!live.doc.nodes.some(node=>node.id===entry.delivery.node.id));
+    if(!pending.length){notice.textContent='所有标注已有结果。';status(notice.textContent);return}
+    const scopeIds=live.targetId?[live.targetId]:[];
+    await prepareAnnotationOrder(live.doc,scopeIds,message=>{notice.textContent=message;status(message)},()=>studio.adapter.get()===live.doc);
+    await runMarkedSelection(live.doc,scopeIds,live.marks,[...new Set(pending.map(entry=>entry.u))],{prepare:false});
+   }
+  }
   catch(error){notice.textContent=error.message;status(notice.textContent)}
   finally{analyzingMarks=false;syncAnnotationAnalysis()}
  };
@@ -1294,6 +1338,40 @@
   return [...ids];
  }
  const checkedRows=new WeakSet();
+ const regenerateMark=document.createElement('button');
+ regenerateMark.type='button';regenerateMark.className='primary';regenerateMark.textContent='重新生成';regenerateMark.hidden=true;
+ markControls.append(regenerateMark);
+ const regenerationFeedback=document.createElement('span');
+ regenerationFeedback.setAttribute('role','status');markControls.append(regenerationFeedback);
+ regenerateMark.onclick=async()=>{
+  const feedback=message=>{regenerationFeedback.textContent=message;};
+  try{
+  if(busy||studio.isBusy()){feedback('当前任务仍在运行');return}
+  const owner=studio.adapter.get(),action=window.ShijieOriginalAnnotations.currentAction();
+  if(!action||action.disabled){feedback('当前标注暂不可生成，请检查所选标注');return}
+  const rows=selectionEntries(owner,action).filter(e=>e.l&&e.delivery&&owner.nodes.some(n=>n.id===e.delivery.node.id));
+  if(!rows.length){feedback('所选标注没有可重新生成的已交付图层');return}
+  const ids=action.targetId?[action.targetId]:[],marks=window.ShijieOriginalAnnotations.payload(owner,ids);
+  const annotations=selectedMarks(marks,[...new Set(rows.map(e=>e.u))]);
+  const plan={action:'split',directMarked:true,markedScope:annotations,name:action.label||'圈选对象',reference:action.targetId?'selection':'original',targetIds:ids,layers:projectedLayers(rows)};
+  feedback('正在准备重新生成 '+rows.length+' 项…');
+  const existing=currentReload(owner,'generation');
+  if(existing?.jobId&&!resumingTask&&!preparingRequest&&!busy&&!studio.isBusy()){
+   bindReload(owner);resumingTask=true;
+   try{await recoverPendingJob(owner)}finally{resumingTask=false}
+   if(studio.adapter.get()!==owner)return;
+   if(currentReload(owner,'generation')){feedback(notice.textContent||'原任务仍在回传');return}
+  }
+  if(!await canStart(owner)||studio.adapter.get()!==owner){feedback(notice.textContent||'正在处理已有任务');return}
+  feedback('正在重新生成 '+rows.length+' 项…');
+  busy=true;render();
+  try{
+   stageSelect.value=generationKind(rows[0].l);timingOwner=owner;timing.start(true);
+   await executePlan(plan,owner,ids,[],()=>studio.adapter.get()?._projectId===action.projectId,undefined,false,new Set(rows.map(e=>generationKind(e.l))).size>1,true);
+  }catch(error){notice.textContent=error.message;status(error.message)}
+  finally{if(splitLocked){splitLocked=false;setBusy(false)}await stopAndSaveTiming();busy=false;updateButtons();render();feedback(notice.textContent)}
+  }catch(error){feedback(error.message);notice.textContent=error.message;status(error.message)}
+ };
  function paintCurrent(){
   const A=window.ShijieOriginalAnnotations,doc=studio.adapter.get(),action=A?.currentAction?.();
   const markPanel=document.getElementById('original-annotations');
@@ -1322,6 +1400,10 @@
   generationPanel.dataset.singleRunning=String(running);
   markResult.textContent=running?(task.progress||'正在处理…')+' · '+duration(Date.now()-task.startedAt):task?.error||(task?.message&&resultIds.length?task.message:onCanvas?'已有结果':delivered?'结果可接回':rows.some(e=>e.orphan&&!e.delivery)?'已有图层待核对':resultIds.length?'部分已有结果':'');
   markResult.title=markResult.textContent;markResult.hidden=!markResult.textContent;markControls.dataset.delivered=String(onCanvas);
+  const regenerable=new Set(rows.filter(e=>e.l&&e.delivery&&doc.nodes.some(n=>n.id===e.delivery.node.id)).map(e=>e.u));
+  regenerateMark.hidden=!action||!regenerable.size;
+  regenerateMark.textContent=action?.selection?.length>1?'重新生成所选（'+regenerable.size+'）':'重新生成';
+  regenerateMark.disabled=busy||studio.isBusy()||!!action?.disabled;
   const direct=markControls.querySelector('[data-direct-marked-image]');
   if(direct&&!onCanvas&&delivered)direct.textContent='接回已有结果';
   if(direct&&rows.length&&rows.every(e=>e.orphan&&!e.delivery))direct.textContent='核对已有结果';
@@ -1506,7 +1588,7 @@
   }
  }
  async function retainPending(value){try{const record=await window.ShijieCandidateStore?.retain({kind:'scene',candidate:value.candidate,before:value.owner,base:value.before,autoSave:false,completeSplit:value.kind==='split'&&!value.layerSplit&&!value.incomplete});if(record){value.savedCandidateId=record.id;if(timingRecord)timingRecord.generatedOwner=value.owner}}catch(e){notice.textContent='候选已生成但保存失败：'+e.message+'；请点击保存工程重试';status(notice.textContent)}}
- const flow=createFlow({onAnalysisCheckpoint:()=>studio.saveCheckpoint('记录分析回复与方案'),onCheckpoint:async()=>{try{await studio.saveCheckpoint('AI任务完成')}catch(e){notice.textContent='结果仍在页面，但保存失败：'+e.message+'；请重试保存';status(notice.textContent)}},onHistory:(state,owner)=>{owner._assistantChat=state;changed()},get:()=>studio.adapter.get(),ids:selected,attachment:()=>attachment,request:body=>requestAssistant(body,(_,message,text,_partial,meta)=>{activePhase=meta?.status==='queued'?'queued':body.revisePlan?'revision':'understanding';activeProgress=body.revisePlan?'正在更新已有方案…':message||activeProgress;notice.textContent=activeProgress;renderTiming();if(text){streamingText=text;render()}}),onName:(name,before,isCurrent)=>applySemanticTitle({get:()=>studio.adapter.get(),commit:(fn,label)=>studio.adapter.commit(fn,label)},before,name,isCurrent),onReply:(result,meta)=>{streamingText='';const controls=discussionControls(result);confirmation=result?.action==='discuss'&&!meta?.stale&&(controls.canConfirm||controls.choices.length)?{owner:studio.adapter.get(),before:clone(meta.before),ids:meta.ids.slice(),analysisStage:studio.adapter.get()?._annotationLayerPlan?.analysisStage,plan:clone(result),attachment:clone(meta.attachment||null),provider:provider.value,model:model.value,...controls}:null;if(pendingFirstStage){if(confirmation&&!meta?.stale&&confirmation.owner?._projectId===pendingFirstStage.projectId)stageSelect.value=pendingFirstStage.stage;pendingFirstStage=null;}notice.textContent=meta?.stale?'已保留基于修改前标注的讨论回复；请重新分析当前标注后再确认生成。':controls.choices.length?'点击选择想细化的方案，也可以直接补充要求。':controls.canConfirm?'方案已准备，可确认生成或继续补充要求。':'助手已回复，可继续交流。';render()},execute:executePlan=async(plan,doc,ids,messages,isCurrent,attachment,continueStage=false,wholePlan=false)=>{
+ const flow=createFlow({onAnalysisCheckpoint:()=>studio.saveCheckpoint('记录分析回复与方案'),onCheckpoint:async()=>{try{await studio.saveCheckpoint('AI任务完成')}catch(e){notice.textContent='结果仍在页面，但保存失败：'+e.message+'；请重试保存';status(notice.textContent)}},onHistory:(state,owner)=>{owner._assistantChat=state;changed()},get:()=>studio.adapter.get(),ids:selected,attachment:()=>attachment,request:body=>requestAssistant(body,(_,message,text,_partial,meta)=>{activePhase=meta?.status==='queued'?'queued':body.revisePlan?'revision':'understanding';activeProgress=body.revisePlan?'正在更新已有方案…':message||activeProgress;notice.textContent=activeProgress;renderTiming();if(text){streamingText=text;render()}}),onName:(name,before,isCurrent)=>applySemanticTitle({get:()=>studio.adapter.get(),commit:(fn,label)=>studio.adapter.commit(fn,label)},before,name,isCurrent),onReply:(result,meta)=>{streamingText='';const controls=discussionControls(result);confirmation=result?.action==='discuss'&&!meta?.stale&&(controls.canConfirm||controls.choices.length)?{owner:studio.adapter.get(),before:clone(meta.before),ids:meta.ids.slice(),analysisStage:studio.adapter.get()?._annotationLayerPlan?.analysisStage,plan:clone(result),attachment:clone(meta.attachment||null),provider:provider.value,model:model.value,...controls}:null;if(pendingFirstStage){if(confirmation&&!meta?.stale&&confirmation.owner?._projectId===pendingFirstStage.projectId)stageSelect.value=pendingFirstStage.stage;pendingFirstStage=null;}notice.textContent=meta?.stale?'已保留基于修改前标注的讨论回复；请重新分析当前标注后再确认生成。':controls.choices.length?'点击选择想细化的方案，也可以直接补充要求。':controls.canConfirm?(result.planIssues?.length?'方案只完成了一部分，仍有标注待补分析。':'方案已准备，可确认生成或继续补充要求。'):'助手已回复，可继续交流。';render()},execute:executePlan=async(plan,doc,ids,messages,isCurrent,attachment,continueStage=false,wholePlan=false,freshMarked=false)=>{
  // Freeze before any rendering, async source preparation, or stage switch can change the control.
  const requestedImageBatch=batchChoice.freeze(stageSelectionKey(doc));
   if(studio.adapter.get()&&!plan.markedScope){delete studio.adapter.get()._assistantPreparedAnalysis;preparedHydrated=null;}
@@ -1522,7 +1604,7 @@
    if(plan.action==='split'&&window.ShijieOriginalAnnotations?.verifiedPayload&&ShijieOriginalAnnotations.payload(studio.adapter.get(),ids)){const live=studio.adapter.get(),scopeId=ShijieOriginalAnnotations.scopeNode(live,ids)?.id||null,order=annotationOrderFor(live,scopeId);if(order){doc=clone(doc);doc._annotationOrders=clone(live._annotationOrders)}}
    if(!isCurrent())throw Error('操作已停止或工程已改变');
    timing.split();activePhase='split';activeProgress=plan.seedPlan?'正在复用已有底稿…':plan.markedScope&&plan.layers?.length?'按已有方案拆分'+({image:'图片',text:'文字',vector:'矢量'}[generationKind(plan.layers[0])])+'…':'准备生成参数…';renderTiming();
-   const base=clone(doc),phased=plan.action==='split',oldSchedule=plan.markedScope?Object.values(base._markedGenerationStages||{}).find(s=>stageCurrent(base,s)&&annotationEqual(s.plan.markedScope,plan.markedScope)&&equal(s.plan.layers,plan.layers)):base._generationStages,previous=stageCurrent(base,oldSchedule)&&equal(oldSchedule.plan.layers,plan.layers)&&(oldSchedule.scope.node?.id||null)===(plan.reference==='selection'&&ids.length===1?ids[0]:null)?oldSchedule:null;
+   const base=clone(doc),phased=plan.action==='split',oldSchedule=plan.markedScope?Object.values(base._markedGenerationStages||{}).find(s=>stageCurrent(base,s)&&annotationEqual(s.plan.markedScope,plan.markedScope)&&equal(s.plan.layers,plan.layers)):base._generationStages,previous=!freshMarked&&stageCurrent(base,oldSchedule)&&equal(oldSchedule.plan.layers,plan.layers)&&(oldSchedule.scope.node?.id||null)===(plan.reference==='selection'&&ids.length===1?ids[0]:null)?oldSchedule:null;
    if(phased&&continueStage&&!previous)throw Error('原图、标注或分层方案已改变，请重新分析生成安排；已有结果保留。');
    let scope=phased&&previous?clone(previous.scope):phased&&!plan.markedScope&&base._annotationLayerPlan?.previousScope?clone(base._annotationLayerPlan.previousScope):await verifiedSplitSource(base,plan.action==='outpaint'?[...studio.ids]:ids,plan);if(plan.markedScope){scope.annotations=clone(plan.markedScope)}else if(plan.directColor&&scope.annotations){scope.annotations=singleMarkedAnnotations(scope.annotations,plan.directColor)}if(!isCurrent()||!targetCurrent(studio.adapter.get(),base,ids,plan.markedScope)||plan.action==='outpaint'&&!equal(studio.adapter.get()?.nodes.find(n=>n.id===scope.node.id),scope.node))throw Error('工程或所选背景内容或尺寸已改变，未提交生成；请重新发送要求');
    const submission=await backgroundSubmission(plan,scope,base);scope=submission.scope;const wireLayers=submission.layers;
@@ -1942,7 +2024,7 @@
      const annotations=selectedMarks(marks,[...new Set(batch.rows.map(e=>e.u))]);
      const plan={action:'split',directMarked:true,markedScope:annotations,name:owner.title||'圈选对象',reference:scoped?'selection':'original',targetIds:scoped?[scoped.id]:[],layers:batch.layers,...(batch.seedPlan?{seedPlan:batch.seedPlan}:{})};
      stageSelect.value=kind;activePhase='split';activeProgress=batch.seedPlan?'正在复用已有底稿…':'按圈选位置生成…';notice.textContent=activeProgress;
-     checkStopped();await executePlan(plan,owner,scopeIds,[],()=>!stopped()&&selectionCurrent());checkStopped();
+     checkStopped();await executePlan(plan,owner,scopeIds,[],()=>!stopped()&&selectionCurrent(),undefined,false,false,true);checkStopped();
     }
    }
    if(suffix)notice.textContent+=' '+suffix;
@@ -2001,6 +2083,7 @@
  if(!window.ShijieOriginalAnnotations||!await ShijieOriginalAnnotations.verifiedPayload(owner,scopeIds))throw Error('请先完成原画标注');
  if(busy||studio.isBusy()||studio.adapter.get()!==owner)throw Error('任务或工程状态已改变，请重新提交');
  const marks=ShijieOriginalAnnotations.payload(owner,scopeIds),scoped=ShijieOriginalAnnotations.scopeNode(owner,scopeIds),kind=options.preferredStage;
+ await prepareAnnotationOrder(owner,scopeIds,message=>{notice.textContent=message;status(message)},()=>studio.adapter.get()===owner);
  selectAnnotationScope(owner,scoped?.id||null);if(['vector','text','image'].includes(kind)){stageOwnerKey=stageSelectionKey(owner);stageSelect.value=kind;}
  if(!options.keepAnnotationPanel||innerWidth>960)opened(true);
  if(options.startGeneration&&kind){const units=categorySelection(owner,scopeIds,marks,kind);if(units)return runMarkedSelection(owner,scopeIds,marks,units,{category:kind})}

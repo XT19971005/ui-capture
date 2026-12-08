@@ -197,7 +197,8 @@ def cors(response):
         response.headers['Access-Control-Allow-Headers']='Content-Type, X-Shijie-Token'
         response.headers['Access-Control-Allow-Methods']='GET, POST, PUT, PATCH, DELETE, OPTIONS'
         response.headers['Access-Control-Allow-Private-Network']='true'
-    response.headers['Cache-Control']='no-store'
+    static_asset = request.endpoint == 'static_editor' and request.path.endswith(('.js', '.css', '.woff2', '.ico')) and response.status_code in (200, 304)
+    response.headers['Cache-Control']='private, no-cache' if static_asset else 'no-store'
     response.headers['X-Content-Type-Options']='nosniff'
     return response
 

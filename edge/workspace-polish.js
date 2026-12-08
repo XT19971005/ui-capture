@@ -326,7 +326,7 @@ document.addEventListener('DOMContentLoaded',()=>{
  const viewport=byId('viewport'),navigation=document.createElement('div');
  navigation.className='split-header-navigation';header.prepend(navigation);
  const navItems=[header.querySelector('.brand'),header.querySelector('.workspace-switch'),byId('assistant-toggle')].filter(Boolean);
- toolPanel.after(workflow);
+ toolPanel.append(workflow);
  function arrangeNavigation(){
   if(document.body.classList.contains('interaction-mode'))navigation.after(...navItems);
   else navigation.append(...navItems);

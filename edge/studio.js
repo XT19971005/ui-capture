@@ -22,12 +22,24 @@ window.ShijieStudio={
   if(!requested&&!refreshing&&!changingMode){restoringProject=false;rememberTabProject(a.get(),true);return}
   const owner=a.get(),revision=tabProjectRevision;let keepPointer=false;
   try{
+   if(refreshing&&!requested&&!owner&&a.kind==='image'&&window.ShijieSplitReload&&(!targetMode||targetMode==='image'||targetMode==='workflow')&&!args.has('interaction')){
+    const pending=await ShijieSplitReload.restore();
+    if(pending&&a.get()===owner&&tabProjectRevision===revision){
+     if(pending.origin){
+      B.library.restoreOrigin(pending.doc,pending.origin);
+      await B.library.restoreSavedState(pending.doc,pending.origin);
+      if(a.get()!==owner||tabProjectRevision!==revision)return;
+     }
+     await a.load(pending.doc,{takeOwnership:true});sync(false);
+     a.status(pending.task.message||'正在接回原拆图任务…');return;
+    }
+   }
    if(!requested&&readTabProject()?.id===null)return;
    if(owner&&!requested)return;const remembered=requested?null:readTabProject();if(remembered?.invalid){a.status('本标签工程记录无效，请打开工程或导入工程文件。');return}if(remembered&&remembered.id===null)return;
    const target=requested||remembered?.id;if(!target)return;const project=await B.library.get(target);
    if(a.get()!==owner||tabProjectRevision!==revision)return;
    if(!project||!project.doc||(!requested&&(project.source==='delivery'||project.saveMode==='auto'))||(entryKind(project)!==a.kind&&!(a.kind==='image'&&entryKind(project)==='interaction'))){if(target)a.status('本标签工程已不在当前类型的工程库，请打开工程或导入工程文件。');return}
-   const doc=project.doc;doc._projectId=project.id;await a.load(doc);if(a.get()?._projectId!==project.id)return;
+   const doc=project.doc;doc._projectId=project.id;await a.load(doc,{takeOwnership:true});if(a.get()?._projectId!==project.id)return;
    if(requested){args.delete('project');window.history.replaceState(null,'',location.pathname+(args.size?'?'+args:'')+(location.hash||''))}sync(!!requested);a.status(requested?'工程已打开':remembered?(doc._partial?'已恢复本标签未完成工程，可继续拆分。':'已恢复本标签上次保存的工程。'):(doc._partial?'已恢复未完成工程，可继续拆分。':'已恢复最近保存的工程。'));
   }catch(e){if(a.get()===owner&&tabProjectRevision===revision){keepPointer=true;a.status('本标签工程恢复未完成：'+e.message+'。标签记录已保留，可刷新重试或打开工程。')}}finally{restoringProject=false;if(!keepPointer||a.get())rememberTabProject(a.get(),true)}
  }
@@ -381,7 +393,7 @@ window.ShijieStudio={
  async function run(action){try{if(imageEditing)return;if(action==='projects')return await projects();if(action==='history')return history();if(busy()||!a.get())return;if(action==='select-all-layers'){select(window.ShijieStudio.panelIds(entries()));return}if(action==='invert-layers'){select(window.ShijieStudio.panelIds(entries()).filter(id=>!ids.has(id)));return}if(action==='deselect-layers'){select([]);return}if(action==='paste'){if(!clipboard){a.status('请先复制图层');return}return await commit('粘贴图层',()=>select(a.paste(B.clone(clipboard))))}if(!ids.size)return;if(action==='copy'){clipboard=a.copy(roots());a.status('已复制 '+ids.size+' 个图层');return}if(action==='export')return await exportSelection();if(action==='align-menu'){const r=bar.querySelector('[data-action=align-menu]').getBoundingClientRect();menuAt(r.left,r.bottom+5,[['align-left','左对齐'],['align-center','水平居中'],['align-right','右对齐'],['align-top','顶端对齐'],['align-middle','垂直居中'],['align-bottom','底端对齐'],['distribute-x','水平等间距'],['distribute-y','垂直等间距']]);return}if(action.startsWith('align-')||action.startsWith('distribute-'))return await align(action);if(action==='rename')return rename();if(action==='lock'||action==='hide'){const map=entries(),key=action==='lock'?'locked':'visible',current=[...ids],reference=current.find(id=>{const n=map.get(id)?.node;return n&&(key==='locked'?!n.locked:n.visible!==false&&(n.visible!==undefined||n.hidden!==true))})||current[0],changes=window.ShijieStudio.controlChanges(map,current,reference,key);return await commit(action==='lock'?'批量锁定 / 解锁':'批量隐藏 / 显示',()=>{for(const id of changes)a.mutate(action,[id])})}const chosen=roots();if(a.orderTarget&&['front','back','raise','lower'].includes(action)&&!a.orderTarget(action,chosen))return;if(!['lock','hide'].includes(action)&&selectedEntries().some(x=>x.locked)){a.status('所选包含锁定图层，请先解锁');return}await commit({group:'分组',ungroup:'解除分组',duplicate:'复制图层',delete:'删除图层',front:'置于顶层',back:'置于底层',lock:'切换锁定',hide:'切换显示',raise:'上移一层',lower:'下移一层'}[action]||action,()=>{const next=a.mutate(action,chosen);if(next)select(next)});}catch(e){a.status(e.message)}}
  bar.addEventListener('click',e=>{const action=e.target.closest('[data-action]')?.dataset.action;if(action)run(action)});const snapInput=bar.querySelector('#studio-snap'),snapControl=document.createElement('button');snapControl.type='button';snapControl.id='studio-snap-toggle';snapControl.className='toolbar-snap workspace-icon-button';snapControl.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5 3v9a7 7 0 0 0 14 0V3h-5v9a2 2 0 0 1-4 0V3zM5 7h5m4 0h5"/></svg><span>吸附</span>';snapInput.closest('label').remove();try{snapEnabled=localStorage.getItem('shijie.snap-enabled')!=='false'}catch{}function syncSnap(){snapControl.setAttribute('aria-pressed',String(snapEnabled));snapControl.title=(snapEnabled?'吸附已开启，点击关闭':'吸附已关闭，点击开启')+'；Alt 临时关闭'}syncSnap();snapControl.onclick=()=>{snapEnabled=!snapEnabled;if(!snapEnabled)clearGuides();syncSnap();try{localStorage.setItem('shijie.snap-enabled',String(snapEnabled))}catch{}};const hand=document.querySelector('[data-tool="hand"],#hand-tool');if(hand)hand.after(snapControl);
  for(const [key,action] of Object.entries(a.buttons||{})){const b=document.getElementById(key);b?.addEventListener('click',e=>{if(ids.size){e.preventDefault();e.stopImmediatePropagation();run(action)}},true)}
- document.addEventListener('keydown',e=>{if(window.ShijieStudio.nativeTextTarget(e.target,window.getSelection?.()))return;if(e.target.closest('.web-live-preview'))return;if(e.target.closest('[role=separator]'))return;if(e.target.closest('#original-annotations,#original-annotation-overlay,#canvas-comparison-root,#interaction-project'))return;if(imageEditing){if(!e.target.closest('input,textarea,select,[contenteditable=true],button,summary,a[href],[role=button]')&&e.key!=='Tab'&&e.code!=='Space'){e.stopImmediatePropagation();e.preventDefault()}return}if(document.querySelector('dialog[open]')||(e.target.closest('input,textarea,select')||e.target.isContentEditable))return;const mod=e.ctrlKey||e.metaKey,k=e.key.toLowerCase();let action;if(e.key==='Escape'){setRegionMode(false);closeMenu();if(gesture)endGesture(true);else select([]);return}if(busy())return;if(mod&&e.altKey&&k==='a'){e.preventDefault();e.stopImmediatePropagation();select(window.ShijieStudio.panelIds(entries()));return}if(mod&&k==='g')action=e.shiftKey?'ungroup':'group';else if(mod&&k==='c')action='copy';else if(mod&&!e.altKey&&k==='j')action='duplicate';else if(e.key==='Delete'||e.key==='Backspace')action='delete';if(action&&ids.size){e.preventDefault();e.stopImmediatePropagation();run(action)}else if(e.key.startsWith('Arrow')&&ids.size){e.preventDefault();e.stopImmediatePropagation();if(selectedEntries().some(x=>x.locked))return;const b=box(),step=e.shiftKey?10:1,target={...b,x:b.x+(e.key==='ArrowLeft'?-step:e.key==='ArrowRight'?step:0),y:b.y+(e.key==='ArrowUp'?-step:e.key==='ArrowDown'?step:0)},before=B.clone(a.get());commit('键盘移动',()=>a.preview(roots(),before,b,target))}},true);
+ document.addEventListener('keydown',e=>{if(document.querySelector('.app-header.workflow-active'))return;if(window.ShijieStudio.nativeTextTarget(e.target,window.getSelection?.()))return;if(e.target.closest('.web-live-preview'))return;if(e.target.closest('[role=separator]'))return;if(e.target.closest('#original-annotations,#original-annotation-overlay,#canvas-comparison-root,#interaction-project'))return;if(imageEditing){if(!e.target.closest('input,textarea,select,[contenteditable=true],button,summary,a[href],[role=button]')&&e.key!=='Tab'&&e.code!=='Space'){e.stopImmediatePropagation();e.preventDefault()}return}if(document.querySelector('dialog[open]')||(e.target.closest('input,textarea,select')||e.target.isContentEditable))return;const mod=e.ctrlKey||e.metaKey,k=e.key.toLowerCase();let action;if(e.key==='Escape'){setRegionMode(false);closeMenu();if(gesture)endGesture(true);else select([]);return}if(busy())return;if(mod&&e.altKey&&k==='a'){e.preventDefault();e.stopImmediatePropagation();select(window.ShijieStudio.panelIds(entries()));return}if(mod&&k==='g')action=e.shiftKey?'ungroup':'group';else if(mod&&k==='c')action='copy';else if(mod&&!e.altKey&&k==='j')action='duplicate';else if(e.key==='Delete'||e.key==='Backspace')action='delete';if(action&&ids.size){e.preventDefault();e.stopImmediatePropagation();run(action)}else if(e.key.startsWith('Arrow')&&ids.size){e.preventDefault();e.stopImmediatePropagation();if(selectedEntries().some(x=>x.locked))return;const b=box(),step=e.shiftKey?10:1,target={...b,x:b.x+(e.key==='ArrowLeft'?-step:e.key==='ArrowRight'?step:0),y:b.y+(e.key==='ArrowUp'?-step:e.key==='ArrowDown'?step:0)},before=B.clone(a.get());commit('键盘移动',()=>a.preview(roots(),before,b,target))}},true);
  document.addEventListener('paste',e=>{if(e.target.closest('#free-assistant'))return;if(e.target.closest('#original-annotation-overlay')){e.preventDefault();e.stopImmediatePropagation();return}if(imageEditing&&!e.target.closest('input,textarea,[contenteditable=true]')){e.preventDefault();e.stopImmediatePropagation();return}if(e.target.closest('input,textarea,[contenteditable=true]')||[...(e.clipboardData?.files||[])].some(f=>f.type.startsWith('image/'))||document.querySelector('dialog[open]'))return;if(clipboard){e.preventDefault();e.stopImmediatePropagation();run('paste')}},true);
  window.addEventListener('resize',overlay);document.addEventListener('scroll',overlay,true);new ResizeObserver(overlay).observe(viewport);
  function setImageEditing(value){imageEditing=!!value;setRegionMode(false);closeMenu();for(const el of document.querySelectorAll('.app-header,.layer-bottom,#layer-list,.studio-bar,.document-actions,.history-tools'))el.inert=imageEditing;if(imageEditing&&a.kind==='image'&&typeof setTool==='function')setTool('select');overlay()}
@@ -391,10 +403,27 @@ window.ShijieStudio={
   if(options.navigating){navigatingFrom=a.get();setTimeout(()=>{navigatingFrom=null},1500)}
  },adapter:a};
  const requested=new URLSearchParams(location.search).get('project');api.ready=restoreTabProject(requested);
- window.addEventListener('beforeunload',e=>{const doc=a.get();if(doc&&doc!==navigatingFrom&&B.library.isDirty(doc)){e.preventDefault();e.returnValue=true}});
+ window.addEventListener('beforeunload',e=>{const doc=a.get();if(doc&&doc!==navigatingFrom&&(B.library.isDirty(doc)||(window.ShijieSplitReload?.current()&&!window.ShijieSplitReload.current().jobId))){e.preventDefault();e.returnValue=true}});
  if(B.library.canConnectDirectory&&!window.SHIJIE?.sharedCodex)window.addEventListener('keydown',async e=>{
+  if(document.querySelector('.app-header.workflow-active'))return;
   const refresh=e.key==='F5'||((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='r');
-  if(!refresh||!B.library.isDirty(a.get()))return;
+  if(!refresh)return;
+  const handoff=a.kind==='image'&&window.ShijieSplitReload?.current();
+  if(handoff&&!handoff.jobId&&!handoff.resuming){
+   e.preventDefault();e.stopImmediatePropagation();a.status('正在等待本机引擎返回任务编号，任务继续运行。');return;
+  }
+  if(handoff?.jobId&&handoff.projectId===a.get()?._projectId){
+   e.preventDefault();e.stopImmediatePropagation();
+   const owner=a.get();
+   try{
+    if(B.library.isDirty(owner)&&!await confirmDiscard())return;
+    if(a.get()!==owner)return;
+    if(handoff.kind!=='split'&&!B.library.isDirty(owner))await ShijieSplitReload.snapshot(handoff,owner);
+    if(a.get()===owner&&ShijieSplitReload.current()===handoff){navigatingFrom=owner;location.reload()}
+   }catch(error){a.status('刷新暂缓，任务继续运行：'+error.message)}
+   return;
+  }
+  if(!B.library.isDirty(a.get()))return;
   e.preventDefault();e.stopImmediatePropagation();
   if(await confirmDiscard()){navigatingFrom=a.get();location.reload()}
  },true);

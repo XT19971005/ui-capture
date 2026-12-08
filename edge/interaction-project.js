@@ -1984,10 +1984,11 @@
  api.enter=enter;api.leave=leave;api.isOpen=()=>!root.hidden;api.notify=notice;api.isAnalyzing=()=>analyzing||applyingProposal||restoringMode;
  const params=new URLSearchParams(location.search),targetMode=params.get('workspace'),explicitProject=params.has('project');
  const requested=targetMode==='interaction'||params.get('interaction')==='1';
- if(bootInteraction){showInteractionWorkspace();notice('正在恢复交互工程…');syncControls()}
+ if(bootInteraction&&location.hash!=='#workflow'){showInteractionWorkspace();notice('正在恢复交互工程…');syncControls()}
  Promise.resolve(studio.ready).then(async()=>{
   const current=studio.adapter.get();
   restoringMode=false;
+  if(location.hash==='#workflow'){document.documentElement.classList.remove('interaction-restoring');return}
   if(targetMode==='image'&&isInteraction(current))await switchMode(false);
   else if(targetMode==='interaction'&&!explicitProject&&current&&!isInteraction(current))await switchMode(true);
   else if(requested||bootInteraction||isInteraction(current))await enter();

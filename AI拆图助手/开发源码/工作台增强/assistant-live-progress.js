@@ -70,22 +70,37 @@
  function footerTiming(doc){
   if(!doc)return storedTiming(timingKey);
   const sourceId=doc._generationRecovery?.sourceProjectId||doc._projectId;
-  let latest=sourceId?storedTiming(timingKey+'.'+sourceId):null;
-  function consider(value){if(value&&(!latest||value.endedAt>latest.endedAt))latest=value}
-  const history=Array.isArray(doc._aiTimingHistory)?doc._aiTimingHistory:[];
-  for(const record of history)consider(generationTiming(record));
-  const unfinished=history.filter(r=>generationKinds.has(r.kind)&&!['completed','ended'].includes(r.status));
-
+  const saved=sourceId?storedTiming(timingKey+'.'+sourceId):null;
+  const records=new Map(),history=Array.isArray(doc._aiTimingHistory)?doc._aiTimingHistory:[];
+  const covered=history.filter(r=>generationKinds.has(r.kind)&&Number.isFinite(r.startedAt));
+  for(const r of history){
+   const value=generationTiming(r);
+   if(value)records.set(r.id??value.endedAt,value);
+  }
+  const ends=new Set([...records.values()].map(v=>v.endedAt));
+  if(saved&&!ends.has(saved.endedAt)){records.set('saved',saved);ends.add(saved.endedAt)}
+  function consider(value){
+   if(ends.has(value.endedAt))return;
+   ends.add(value.endedAt);records.set('legacy-'+value.endedAt,value);
+  }
   const recognition=doc.recognition;
   for(const entry of [...(Array.isArray(recognition?.splitTimings)?recognition.splitTimings:[]),recognition?.timing,recognition?.refineTiming]){
    const elapsedMs=milliseconds(entry?.elapsedMs),endedAt=Date.parse(entry?.completedAt);
    if(elapsedMs===null||!Number.isFinite(endedAt)||!(milliseconds(entry.totalMs)??elapsedMs))continue;
    // A partial backend receipt can arrive before its enclosing generation is cancelled.
-   if(unfinished.some(r=>Number.isFinite(r.startedAt)&&endedAt>=r.startedAt&&endedAt<=(r.endedAt??Infinity)))continue;
+   if(covered.some(r=>Number.isFinite(r.startedAt)&&endedAt>=r.startedAt&&endedAt<=(r.endedAt??(r.status==='running'?Infinity:r.startedAt+r.totalMs))))continue;
    const backendDuration=recognition.assistantDirected===true&&entry===recognition.timing;
    consider({endedAt,totalMs:milliseconds(entry.totalMs)??(backendDuration?null:elapsedMs),understandingMs:milliseconds(entry.understandingMs),splitMs:milliseconds(entry.splitMs)??(backendDuration?elapsedMs:null)});
   }
-  return latest;
+  if(!records.size)return null;
+  const sum={endedAt:0,totalMs:null,understandingMs:null,splitMs:null};
+  for(const value of records.values()){
+   sum.endedAt=Math.max(sum.endedAt,value.endedAt);
+   for(const key of ['totalMs','understandingMs','splitMs']){
+    if(Number.isFinite(value[key]))sum[key]=(sum[key]??0)+value[key];
+   }
+  }
+  return sum;
  }
  function recordTiming(doc,record){if(!doc||!record?.id||!Number.isFinite(record.totalMs)||record.totalMs<0)return false;doc._aiTimingHistory||=[];const old=doc._aiTimingHistory.find(item=>item.id===record.id);if(old&&old.status!=='running')return false;const next={id:String(record.id),kind:record.kind,startedAt:record.startedAt,endedAt:record.endedAt??null,totalMs:record.totalMs,understandingMs:record.understandingMs??null,splitMs:record.splitMs??null,status:record.status||'ended'};if(old)Object.assign(old,next);else doc._aiTimingHistory.push(next);
   saveGenerationTiming(doc,next);

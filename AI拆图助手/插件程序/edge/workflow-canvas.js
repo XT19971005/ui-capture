@@ -26,8 +26,8 @@
  .category-icon{position:static;width:42%;height:42%;margin:auto;fill:none;stroke:#ace3d6;stroke-width:1.45;stroke-linejoin:round;stroke-linecap:round}.case-back{grid-column:1/-1;text-align:left}
  .quick-editor{position:absolute;z-index:9;right:12px;top:64px;max-height:calc(100% - 78px);overflow:auto;width:min(398px,90%);background:#242530;border:1px solid #565669;padding:12px;border-radius:8px}.quick-editor header,.quick-editor>div:last-child{display:flex;justify-content:space-between;align-items:center}.edit-modes{display:flex;gap:4px;flex-wrap:wrap;margin:8px 0}.edit-modes button{font-size:12px}.edit-modes [aria-pressed=true]{background:#574268}.edit-stage{position:relative;width:fit-content;max-width:100%;margin:auto;touch-action:none}.edit-stage img{width:auto;height:auto;max-width:100%;max-height:34vh}.edit-stage i{position:absolute;border:2px solid #b595fa;background:#b595fa33;pointer-events:none}.quick-editor textarea{width:100%;min-height:52px}.quick-editor small{display:block;margin:6px 0}.quick-editor [hidden]{display:none}
  .case-count{display:block;font-size:12px;color:#b8b6c6;margin-top:3px}
- .generation-options details{position:relative}.generation-options summary{cursor:pointer;padding:5px 9px;border:1px solid #515261;border-radius:6px;white-space:nowrap}.generation-options summary:focus-visible{outline:2px solid #aa8bc7}
- .generation-options .size-menu{display:block;position:absolute;z-index:3;bottom:calc(100% + 5px);left:0;width:220px;padding:10px;background:#24252d;border:1px solid #515261;border-radius:8px}.size-menu .size-presets{grid-template-columns:repeat(3,1fr)}.size-menu small{display:block}
+ .generation-options details{position:static}.generation-options summary{cursor:pointer;padding:5px 9px;border:1px solid #515261;border-radius:6px;white-space:nowrap}.generation-options summary:focus-visible{outline:2px solid #aa8bc7}
+ .generation-options .size-menu{display:block;position:absolute;z-index:3;top:calc(100% + 6px);left:0;right:0;width:auto;box-sizing:border-box;padding:10px;background:#24252d;border:1px solid #515261;border-radius:8px}.size-menu .size-presets{grid-template-columns:repeat(3,1fr)}.size-menu small{display:block}
  .size-presets{display:grid;grid-template-columns:repeat(auto-fit,minmax(46px,1fr));gap:4px;margin:4px 0 8px}.size-presets button{min-width:0;text-align:center;padding:5px 2px;font-size:12px;line-height:16px}.size-presets button[aria-pressed=true]{background:#49385c;border-color:#aa8bc7}.size-pixels{align-self:center;font-variant-numeric:tabular-nums;white-space:nowrap}
  .tool-progress{position:absolute;top:calc(100% + 2px);left:0;width:100%;height:7px;overflow:hidden;border-radius:4px;background:#363240;pointer-events:none}
  .tool-progress::after{content:"";display:block;width:35%;height:100%;border-radius:inherit;background:#ba9bff;animation:workflow-generation-sweep 1.45s ease-in-out infinite alternate}
@@ -667,10 +667,18 @@ article:not(.selected) .sourcebody img ~ button,article:not(.selected) .workflow
   picker.onkeydown=e=>{if(e.key==='Escape'&&picker.open){e.stopPropagation();picker.open=false;summary.focus()}};
   const current=generationSize(n);
   for(const [ratio,dimensions] of generationDimensions){
-   const chip=button(sizes,ratio,()=>{n.dimensions=dimensions;changed();for(const b of sizes.children)b.setAttribute('aria-pressed',String(b===chip));pixels.textContent=formatPixels(dimensions);summary.textContent=ratio+' · 1张';picker.open=false;summary.focus()});
+   const chip=button(sizes,ratio,()=>{n.dimensions=dimensions;changed();for(const b of sizes.children)b.setAttribute('aria-pressed',String(b===chip));pixels.textContent=formatPixels(dimensions);summary.textContent=ratio+' · '+generationCount(n)+'张';picker.open=false;summary.focus()});
    chip.title=formatPixels(dimensions);chip.setAttribute('aria-pressed',String(dimensions===current))
   }
-  const pixels=el('span',formatPixels(current));pixels.className='size-pixels';menu.append(pixels);summary.textContent=[...generationDimensions].find(([,size])=>size===current)?.[0]+' · 1张';summary.title='生成参数';
+  const pixels=el('span',formatPixels(current));pixels.className='size-pixels';menu.append(pixels);summary.textContent=[...generationDimensions].find(([,size])=>size===current)?.[0]+' · '+generationCount(n)+'张';summary.title='生成参数';
+  if(!n.portraitCrop){
+   menu.append(el('div','生成张数'));
+   const counts=el('div','');counts.className=sizes.className;menu.append(counts);
+   for(const count of [1,2,3,4]){
+    const choice=button(counts,count+'张',()=>{n.generationCount=count;changed();for(const control of counts.children)control.setAttribute('aria-pressed',String(control===choice));summary.textContent=[...generationDimensions].find(([,size])=>size===generationSize(n))?.[0]+' · '+count+'张'});
+    choice.setAttribute('aria-pressed',String(count===generationCount(n)));
+   }
+  }
   if(pendingWorkflow?.step===n&&lookup(pendingWorkflow.input.id)===pendingWorkflow.input){
    const parent=pendingWorkflow.input;
    button(settings,'填写后运行整套',()=>runWorkflow(parent)).disabled=running
@@ -770,8 +778,9 @@ article:not(.selected) .sourcebody img ~ button,article:not(.selected) .workflow
    }
   }
  }
- function putWorkflowResult(tool,name,data){
-  const output=board.nodes.find(n=>n.parent===tool.id&&n.workflowOutput);
+ function generationCount(node){return [1,2,3,4].includes(node.generationCount)&&!node.portraitCrop?node.generationCount:1}
+ function putWorkflowResult(tool,name,data,useWorkflowOutput=true){
+  const output=useWorkflowOutput&&board.nodes.find(n=>n.parent===tool.id&&n.workflowOutput);
   const workflowRun=lookup(activeWorkflow)?.workflowRun;
   const result=output||append('result',name,tool,{...data,...nearbyResultPosition(tool),workflowRun},true);
   if(output)Object.assign(output,data,{workflowRun});
@@ -810,8 +819,12 @@ article:not(.selected) .sourcebody img ~ button,article:not(.selected) .workflow
   if(n.output&&n.output!=='image')return '此模板需要'+(n.output==='video'?'视频':'音频')+'生成通道';
   if(n.refs>1)return '此模板需要多张参考图，当前通道支持一张';
   if(n.parent&&lookup(n.parent)?.kind!=='style'&&!source?.src)return '请先上传图片或完成上游生成';
-  if((n.kind==='atlas'||n.refs)&&!source?.src)return '请先连接参考图';
+  if((n.kind==='atlas'||n.refs)&&!source?.src&&!allowsTextOnly(n))return '请先连接参考图';
   return ''
+ }
+ function allowsTextOnly(node){
+  const name=String(node.originalName||node.name).replace(/ · [0-9]+$/,'');
+  return node.kind==='template'&&/^(游戏标志设计|游戏LOGO设计|运营海报设计(?:器)?|游戏宣传海报|活动弹窗设计)$/.test(name)&&Boolean(node.prompt?.trim());
  }
  function buildCanvasPrompt(node,instruction){
   const user=(node.prompt||'').trim();
@@ -841,9 +854,32 @@ article:not(.selected) .sourcebody img ~ button,article:not(.selected) .workflow
  const proportionRule=normalProportion?'\n将原角色彻底重绘为六到七头身的全身常规比例。明显缩小头部相对身高，拉长躯干与腿部，重建肩宽和真实关节位置。保留五官辨识度、服装配饰和配色，参考图只用于角色身份和画风。禁止保留原来的大头短腿比例或仅改变姿势。':'';
  const doc=ShijieImageGeneration.syntheticScene(c.toDataURL(),c.width,c.height);
  const style=styleSource(n);
- const instruction=n.kind==='image-generation'?(upstream?.kind==='style'?'按参考图的画风与用户描述生成一张图片。':'按用户描述生成一张图片，有参考图时参照其内容。'):n.kind==='template'?n.recipe:n.kind==='atlas'?atlasSplitInstruction:'依照参考画风设计一套新控件。风格：'+(n.style||presets[0]);
- result=await ShijieSmartSplit.replaceImage(doc,{intent:'generate',targetId:'generated-image',region:null,selection:null,reference:source?.src?{src:source.src,region:null}:null,styleReference:style?.src,fullComposition:Boolean(composition),prompt:buildCanvasPrompt(n,composition?instruction+'\n'+composition+' 外围可以透明。画幅内必须是完整成品版面，禁止拆成素材图集、空白标题底板或独立悬浮的组件。参考图用于角色和画风。':normalProportion?proportionRule:layoutName==='角色体型修改器'?instruction.replace('proportions of the design, ',''):instruction)},(_,message)=>updateGenerationProgress(n,message),{parallel:true});
- const src=result?.nodes?.[0]?.src;if(!src?.startsWith('data:image/'))throw Error('未收到图片');delete n.generationError;putWorkflowResult(n,n.name+'结果',{src,generationReferenceId:source?.src?source.id:null});n.status='已完成';msg('结果已加入画布','success')}
+ const instruction=!source?.src&&allowsTextOnly(n)&&/^(游戏标志设计|游戏LOGO设计)$/.test(layoutName)
+  ? '根据本次用户提供的名称和主题设计一张独立游戏标志。逐字保留指定名称，按主题设计字体和图形元素。'
+  :n.kind==='image-generation'?(upstream?.kind==='style'?'按参考图的画风与用户描述生成一张图片。':'按用户描述生成一张图片，有参考图时参照其内容。'):n.kind==='template'?n.recipe:n.kind==='atlas'?atlasSplitInstruction:'依照参考画风设计一套新控件。风格：'+(n.style||presets[0]);
+ const count=generationCount(n);
+  const outcomes=await Promise.allSettled(Array.from({length:count},async (_,offset)=>{
+   const index=offset+1;
+   const response=await ShijieSmartSplit.replaceImage(doc,{intent:'generate',targetId:'generated-image',region:null,selection:null,reference:source?.src?{src:source.src,region:null}:null,styleReference:style?.src,fullComposition:Boolean(composition),prompt:buildCanvasPrompt(n,composition?instruction+'\n'+composition+' 外围可以透明。画幅内必须是完整成品版面，禁止拆成素材图集、空白标题底板或独立悬浮的组件。参考图用于角色和画风。':normalProportion?proportionRule:layoutName==='角色体型修改器'?instruction.replace('proportions of the design, ',''):instruction)},(_,message)=>updateGenerationProgress(n,(count>1?index+'/'+count+' · ':'')+message),{parallel:true});
+   try{
+    const src=response?.nodes?.[0]?.src;
+    if(!src?.startsWith('data:image/'))throw Error('未收到图片');
+    return src;
+   }finally{if(response)ShijieSmartSplit.releaseSession(response)}
+  }));
+  const failures=[];
+  let completed=0;
+  for(const [offset,outcome] of outcomes.entries()){
+   if(outcome.status==='rejected'){
+    failures.push('第 '+(offset+1)+' 张：'+(outcome.reason?.message||String(outcome.reason)));
+    continue;
+   }
+   const name=n.name+'结果'+(count>1?' '+(offset+1):'');
+   putWorkflowResult(n,name,{src:outcome.value,generationReferenceId:source?.src?source.id:null},completed===0);
+   completed++;
+  }
+  if(failures.length)throw Error((count>1?'已完成 '+completed+'/'+count+' 张。':'')+failures[0]);
+  delete n.generationError;n.status='已完成';msg(completed+' 张结果已加入画布','success')}
  catch(e){n.generationError=n.status=e.message||String(e)}finally{if(result)ShijieSmartSplit.releaseSession(result);generationSteps.delete(n.id);running=generationSteps.size>0;n.busy=false;changed();render()}}
  async function editWorkflowPsd(result,host){
   if(!window.agPsd)await new Promise((resolve,reject)=>{

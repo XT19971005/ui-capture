@@ -65,7 +65,11 @@ def _layers(result, marks):
                 type(value) not in (int, float) or not math.isfinite(value) for value in box.values()
             ) or min(box['width'], box['height']) <= 0:
                 raise ValueError('位置或大小无效')
-            name = f"{item['number']:02d} {row['name'].strip()}"[:100]
+            entered_name = item['name'].strip()
+            use_entered_name = not re.fullmatch(
+                r'(?:未命名标注|.*色标注|(?:标注|对象|图片|素材)\s*\d*)', entered_name)
+            object_name = entered_name if use_entered_name else row['name'].strip()
+            name = f"{item['number']:02d} {object_name}"[:100]
             if kind == 'text' and (artwork_label(name) or artwork_label(item['name'])):
                 raise ValueError('艺术字需要原轮廓或完整素材')
             layer = {'name': name, 'box': box, 'assetKind': 'complete-asset', 'layerType': kind,
@@ -89,7 +93,7 @@ def _layers(result, marks):
                     raise ValueError('缺少可辨认的字面及外轮廓颜色')
                 # Path execution always reconstructs from the clean reference and checks topology.
                 seed = f"M 0 0 H {box['width']} V {box['height']} H 0 Z"
-                title = name if artwork_label(name) else f"{item['number']:02d} 艺术字 {row['name'].strip()}"
+                title = name if artwork_label(name) else f"{item['number']:02d} 艺术字 {object_name}"
                 parts = [{**layer, 'name': f'{title[:80]} · 色块 {i+1}', 'group': title[:100],
                           'instruction': '按原图拟合完整字形和色块，保留外缘、内孔和细笔画',
                           'layerType': 'path', 'native': {'fill': color, 'd': seed}}
@@ -224,7 +228,7 @@ def plan(body, folder, cancelled, on_status):
         prompt = (
             '只输出可执行的 JSON 图层清单，不能生成图片或工具调用。第一张是干净参考，第二张只用于定位。'
             '清单中的每个编号返回可执行项；缺真实参数可暂留，不能猜作就绪。标注类型仅供初筛，以原图为准。'
-            'number 是原标注编号，name 只填对象名。title 是简短中文工程名。box 用原图像素，不把笔迹或图外留白算进坐标。'
+            'number 是原标注编号。用户填写的具体名称优先决定对象归属和图层名，圈线和原图用于定位；默认色标名称可按画面识别。name 只填对象名。title 是简短中文工程名。box 用原图像素，不把笔迹或图外留白算进坐标。'
             '按从后到前排列，group 按语义填写，note 仅写真正的疑点，正常项填空。'
             '同款须核对造型、方向、状态、材质与颜色，reuseOf 仅指前面同款图片底稿在 rows 中的零基序号；每处独立定位。'
             '仅在范围明确有全幅背景时用 background，只出一张并移除另成层前景。'

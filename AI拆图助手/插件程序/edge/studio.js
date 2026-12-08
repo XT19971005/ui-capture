@@ -39,7 +39,7 @@ window.ShijieStudio={
    const target=requested||remembered?.id;if(!target)return;const project=await B.library.get(target);
    if(a.get()!==owner||tabProjectRevision!==revision)return;
    if(!project||!project.doc||(!requested&&(project.source==='delivery'||project.saveMode==='auto'))||(entryKind(project)!==a.kind&&!(a.kind==='image'&&entryKind(project)==='interaction'))){if(target)a.status('本标签工程已不在当前类型的工程库，请打开工程或导入工程文件。');return}
-   const doc=project.doc;doc._projectId=project.id;await a.load(doc);if(a.get()?._projectId!==project.id)return;
+   const doc=project.doc;doc._projectId=project.id;await a.load(doc,{takeOwnership:true});if(a.get()?._projectId!==project.id)return;
    if(requested){args.delete('project');window.history.replaceState(null,'',location.pathname+(args.size?'?'+args:'')+(location.hash||''))}sync(!!requested);a.status(requested?'工程已打开':remembered?(doc._partial?'已恢复本标签未完成工程，可继续拆分。':'已恢复本标签上次保存的工程。'):(doc._partial?'已恢复未完成工程，可继续拆分。':'已恢复最近保存的工程。'));
   }catch(e){if(a.get()===owner&&tabProjectRevision===revision){keepPointer=true;a.status('本标签工程恢复未完成：'+e.message+'。标签记录已保留，可刷新重试或打开工程。')}}finally{restoringProject=false;if(!keepPointer||a.get())rememberTabProject(a.get(),true)}
  }

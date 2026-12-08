@@ -10,8 +10,8 @@ function syncSplitTiming(){
  const started=window.ShijieOriginalAnnotations?.activeAnnotationStartedAt?.(scene);
  const annotation=scene?._aiTimingHistory?.findLast(record=>record.kind==='annotations'&&record.status==='completed'&&Number.isFinite(record.totalMs));
  const marking=Number.isFinite(started)?' · 自动标注中 '+value(Math.max(0,Date.now()-started)):annotation?' · 自动标注 '+value(annotation.totalMs):'';
- const text='分析 '+value(reading?.understandingMs)+' · 生成 '+value(reading?.splitMs)+' · 总耗时 '+value(reading?.totalMs)+marking;
- timer.title='分析、生成和总耗时记录最近一次完成的生成。自动标注单独计时。';
+ const text=(scene?'累计分析 ':'分析 ')+value(reading?.understandingMs)+' · 生成 '+value(reading?.splitMs)+' · 总耗时 '+value(reading?.totalMs)+marking;
+ timer.title='打开工程时累计各轮已完成的生成；自动标注单独计时。';
  if(timer.textContent!==text)timer.textContent=text;
 }
 function completionNote(doc=scene){const refine=doc?.recognition?.refineTiming,timing=refine||doc?.recognition?.timing;return timing?' · '+(refine?'精修结束 ':'拆分结束 ')+new Date(timing.completedAt).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit',hour12:false})+' · '+(refine?'本遍耗时 ':'总耗时 ')+splitDuration(timing.elapsedMs):''}
@@ -286,7 +286,20 @@ $('viewport').addEventListener('pointerdown',e=>{if(e.target.closest('#free-assi
 $('viewport').addEventListener('pointermove',e=>{if(imagePan){$('viewport').scrollLeft=imagePan.left+imagePan.x-e.clientX;$('viewport').scrollTop=imagePan.top+imagePan.y-e.clientY}});
 for(const name of ['pointerup','pointercancel'])$('viewport').addEventListener(name,()=>{imagePan=null;$('viewport').classList.remove('panning')});
 $('viewport').addEventListener('wheel',e=>{if(!(e.ctrlKey||e.metaKey)||!scene)return;e.preventDefault();const next=Math.max(.002,Math.min(8,scale*Math.exp(-e.deltaY*.002))),z=$('zoom');let custom=z.querySelector('[data-custom]');if(!custom){custom=new Option();custom.dataset.custom='true';z.add(custom)}custom.value=String(next);custom.textContent=Math.round(next*100)+'%';z.value=String(next);const r=$('viewport').getBoundingClientRect();fit(true,{x:e.clientX-r.left,y:e.clientY-r.top})},{passive:false});
-$('image-export-run').onclick=async()=>{if(!scene||exporting)return;const owner=scene,format=$('image-export-format').value,selection=$('image-export-scope').value==='selected';const notify=message=>{if(scene===owner)exportNotice(message)};exporting=true;syncExportControls();try{const ids=window.studio?.roots()||[];if(selection&&!ids.length)throw Error('请先选择要导出的图层');const doc=structuredClone(selection?window.studio.adapter.selectionData(ids,0,format==='psd'):scene);if(!selection)await ShijieImageReplacement.frameExport(doc);ShijieSmartSplit.assertExportable(doc,format);S.validate(doc);if(format==='figma'){notify('正在准备 Figma 原生图层…');const result=await ShijieFigmaWeb.copy(doc);notify('已复制分层工程，请到 Figma 网页画布按 Ctrl+V。'+result.warnings);return;}notify('正在准备 '+format.toUpperCase()+' 快照…');let data,type;if(format==='png'){const im=await S.loadImage('data:image/svg+xml;charset=utf-8,'+encodeURIComponent(S.svg(doc))),c=document.createElement('canvas');c.width=doc.width;c.height=doc.height;c.getContext('2d').drawImage(im,0,0);data=await new Promise(r=>c.toBlob(r,'image/png'));type='image/png'}else{data=format==='psd'?(await ShijieSmartSplit.downloadPsd(doc)||await S.psd(doc)):format==='svg'?await S.figmaSvg(doc):await S[format](doc);if(format==='figma'){data=JSON.stringify(data,null,2);if(new Blob([data]).size>35*1024*1024)throw Error('Figma分层数据超过35MB，请选择部分图层分批导出。');}type={psd:'image/vnd.adobe.photoshop',figma:'application/json',svg:'image/svg+xml',html:'text/html'}[format]}await download(data,type,(String(doc.title||'').trim()||'未命名工程')+(format==='figma'?'.figma.json':'.'+format));const message=format.toUpperCase()+' 快照下载已发起。';notify(message)}catch(e){notify('导出未完成：'+e.message)}finally{exporting=false;syncExportControls()}};
+let figmaRuntimeLoading;
+function loadFigmaRuntime(){
+ if(window.ShijieFigmaWeb)return Promise.resolve(window.ShijieFigmaWeb);
+ if(!figmaRuntimeLoading)figmaRuntimeLoading=new Promise((resolve,reject)=>{
+  const script=document.createElement('script');
+  script.src='figma-web-runtime.js';
+  const fail=()=>{script.remove();figmaRuntimeLoading=null;reject(Error('Figma 导出组件加载失败，请重试'))};
+  script.onload=()=>window.ShijieFigmaWeb?resolve(window.ShijieFigmaWeb):fail();
+  script.onerror=fail;
+  document.head.append(script);
+ });
+ return figmaRuntimeLoading;
+}
+$('image-export-run').onclick=async()=>{if(!scene||exporting)return;const owner=scene,format=$('image-export-format').value,selection=$('image-export-scope').value==='selected';const notify=message=>{if(scene===owner)exportNotice(message)};exporting=true;syncExportControls();try{const ids=window.studio?.roots()||[];if(selection&&!ids.length)throw Error('请先选择要导出的图层');const doc=structuredClone(selection?window.studio.adapter.selectionData(ids,0,format==='psd'):scene);if(!selection)await ShijieImageReplacement.frameExport(doc);ShijieSmartSplit.assertExportable(doc,format);S.validate(doc);if(format==='figma'){notify('正在准备 Figma 原生图层…');const result=await (await loadFigmaRuntime()).copy(doc);notify('已复制分层工程，请到 Figma 网页画布按 Ctrl+V。'+result.warnings);return;}notify('正在准备 '+format.toUpperCase()+' 快照…');let data,type;if(format==='png'){const im=await S.loadImage('data:image/svg+xml;charset=utf-8,'+encodeURIComponent(S.svg(doc))),c=document.createElement('canvas');c.width=doc.width;c.height=doc.height;c.getContext('2d').drawImage(im,0,0);data=await new Promise(r=>c.toBlob(r,'image/png'));type='image/png'}else{data=format==='psd'?(await ShijieSmartSplit.downloadPsd(doc)||await S.psd(doc)):format==='svg'?await S.figmaSvg(doc):await S[format](doc);if(format==='figma'){data=JSON.stringify(data,null,2);if(new Blob([data]).size>35*1024*1024)throw Error('Figma分层数据超过35MB，请选择部分图层分批导出。');}type={psd:'image/vnd.adobe.photoshop',figma:'application/json',svg:'image/svg+xml',html:'text/html'}[format]}await download(data,type,(String(doc.title||'').trim()||'未命名工程')+(format==='figma'?'.figma.json':'.'+format));const message=format.toUpperCase()+' 快照下载已发起。';notify(message)}catch(e){notify('导出未完成：'+e.message)}finally{exporting=false;syncExportControls()}};
 function exportInfo(){
  const format=$('image-export-format').value;
  $('image-export-run').textContent=format==='figma'?'复制到 Figma':'导出';

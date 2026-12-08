@@ -54,5 +54,8 @@ def normalize_plan(layers,annotations):
  return out
 
 def statistics(layers,nodes,annotations=None):
- refs,_,groups=image_links(layers,annotations);done={n['_generationPlanIndex'] for n in nodes if n.get('type')=='image' and '_generationPlanIndex' in n}
- return {'resources':len(groups),'positions':sum(len(v) for v in groups.values()),'placed':len(done),'groups':[{'masterIndex':root,'positions':members,'placed':sum(i in done for i in members)} for root,members in groups.items()]}
+ return group_statistics(image_links(layers,annotations)[2],nodes)
+
+def group_statistics(groups,nodes):
+ done={n['_generationPlanIndex'] for n in nodes if n.get('type')=='image' and '_generationPlanIndex' in n}
+ return {'resources':len(groups),'positions':sum(len(v) for v in groups.values()),'placed':len(done),'groups':[{'masterIndex':root,'positions':list(members),'placed':sum(i in done for i in members)} for root,members in groups.items()]}

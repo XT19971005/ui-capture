@@ -213,9 +213,27 @@
    record.resultReceived=true;record.terminalStatus='completed';if(owner._assistantPendingTask?.pendingJobId===record.pendingJobId)delete owner._assistantPendingTask;env.accept?.(prepared,record,{stale,recovered});
   }
   async function request(body,progress=()=>{},marked=false){
-   const owner=env.get(),ids=clone(body.selectedIds||[]),record={kind:'analysis',...(marked?{marked:clone(marked)}:{}),projectId:owner?._projectId,before:binding(owner,ids),ids,body:clone(Object.fromEntries(['image','provider','model','annotations','analysisStage','annotationTargetId','attachment'].filter(k=>body[k]!==undefined).map(k=>[k,body[k]]))),pendingJobId:null,blocked:false};let saved=false;
+   const owner=env.get(),ids=clone(body.selectedIds||[]),record={kind:'analysis',...(marked?{marked:clone(marked)}:{}),projectId:owner?._projectId,before:binding(owner,ids),ids,body:clone(Object.fromEntries(['image','provider','model','annotations','analysisStage','annotationTargetId','attachment'].filter(k=>body[k]!==undefined).map(k=>[k,body[k]]))),pendingJobId:null,blocked:false};let saved=false,handle=null;
+   const reload=env.reload,previousPending=owner?._assistantPendingTask;
    async function remember(id,status,message){if(!owner)return;if(id)record.pendingJobId=id;record.pendingStatus=status||record.pendingStatus;if(analysisStopped(status))record.pendingMessage=message;owner._assistantPendingTask=record;if(!saved){if(!marked)delete owner._assistantPreparedAnalysis;saved=true;await save(owner,'记录分析任务，刷新只接收原回复')}}
-   try{const result=await env.request(body,async(v,message,text,partial,meta)=>{if(meta?.jobId)await remember(meta.jobId,meta.status,message);await progress(v,message,text,partial,meta)});const live=env.get();if(owner&&(live===owner||record.marked&&live?._projectId&&live._projectId===record.projectId)){accept(live,record,result,false);await save(live,'分析结果已准备，等待确认生成')}return result}
+   try{
+    if(reload&&owner?._projectId){
+     owner._assistantPendingTask=record;
+     handle=await reload.begin(owner,'analysis',env.timingDetails?.()||{});
+    }
+    const result=await env.request(body,async(v,message,text,partial,meta)=>{
+     if(handle)reload.progress(handle,v,message);
+     if(meta?.jobId)await remember(meta.jobId,meta.status,message);
+     await progress(v,message,text,partial,meta);
+    },handle);
+    const live=env.get();
+    if(owner&&(live===owner||record.marked&&live?._projectId&&live._projectId===record.projectId)){
+     accept(live,record,result,false);
+     await save(live,'分析结果已准备，等待确认生成');
+     if(handle)await reload.finish(handle);
+    }
+    return result
+   }
    catch(error){
     if(owner&&record.resultReceived){keepUnsavedReceipt(owner,record);error.saveFailed=true;throw error}
     if(owner&&(record.pendingJobId||error.jobId||error.submissionUnknown)){
@@ -226,13 +244,18 @@
       closeAnalysisRecord(owner,record,stopped); // The caller shows the live error once.
       const failure=Object.assign(new Error(reason,{cause:error}),{name:error.name,jobId:record.pendingJobId,terminalStatus:stopped});
       if(error.status!==undefined)failure.status=error.status;
-      if(saved)try{await save(owner,'分析任务已结束')}catch{keepUnsavedReceipt(owner,record,stopped);failure.saveFailed=true}
+      if(saved||handle)try{await save(owner,'分析任务已结束');if(handle)await reload.finish(handle)}catch{keepUnsavedReceipt(owner,record,stopped);failure.saveFailed=true}
       throw failure;
      }
      if(error.deliveryPending){record.pendingStatus='delivery-pending';delete record.pendingMessage}
      owner._assistantPendingTask=record;record.blocked=true;
+     if(handle&&error.submissionUnknown)handle.details.submissionUnknown=true;
      if(!saved)await remember(error.jobId,error.submissionUnknown?'unknown':null);
      if(record.pendingJobId){error.jobId=record.pendingJobId;error.deliveryPending=true}
+     if(handle)await reload.snapshot(handle,owner);
+    }else if(reload&&owner?._assistantPendingTask===record){
+     if(previousPending)owner._assistantPendingTask=previousPending;else delete owner._assistantPendingTask;
+     if(handle)await reload.finish(handle);
     }
     throw error
    }
@@ -486,7 +509,7 @@
   const cached=annotationOrderFor(owner,scopeId);if(cached)return cached;
   const signature=A.signature(marks,scopeId),manifest=A.manifest(marks);if(!manifest.length)return null;
   let record;if(manifest.length===1)record=A.parseReply({relations:[],uncertain:[]},marks);else{
-   onProgress('正在确定标注对象的前后遮挡关系…');const body=context(clone(owner),scopeIds,[{role:'user',content:'本次只记录现有标注对象的前后遮挡关系，不分类、不生成、不修改图片或图层。返回action=discuss，layers=[]，nextStep=none，choices=[]。reply必须只包含JSON字符串：{"relations":[{"above":上层原编号,"below":下层原编号}],"uncertain":[无法确定前后的对象原编号]}。按原图实际遮挡确定前后，不按编号、生成顺序或图片文字矢量类型排序。不相交对象无需强加关系；重叠但无法确认时写uncertain，不编造。使用随请求提供的sourceAnnotations清单及原标注编号，不重编号。'}],env.provider,env.model);delete body.layerPlan;
+   onProgress('正在确定标注对象的前后遮挡关系…');const body=context(clone(owner),scopeIds,[{role:'user',content:'本次只记录现有标注对象的前后遮挡关系，不分类、不生成、不修改图片或图层。返回action=discuss，layers=[]，nextStep=none，choices=[]。reply必须只包含JSON字符串：{"relations":[{"above":上层原编号,"below":下层原编号}],"uncertain":[无法确定前后的对象原编号]}。按原图实际遮挡确定前后，不按编号、生成顺序或图片文字矢量类型排序。不相交对象无需强加关系；重叠但无法确认时写uncertain，不编造。使用随请求提供的sourceAnnotations清单及原标注编号，不重编号。逐一检查新旧标注之间相交的轮廓，特别是座椅与乘坐者、身体与肢体，以及文字与底板。'}],env.provider,env.model);body.annotations=clone(marks);delete body.layerPlan;
    const result=await (env.request||ShijieSmartSplit.assistant)(body,(_v,message)=>onProgress(message||'正在确定前后遮挡关系…'));if(result.action!=='discuss'||result.layers?.length)throw Error('层级分析未返回独立遮挡关系，尚未开始生成');record=A.parseReply(result.reply,marks);
   }
   const live=env.get(),current=ShijieOriginalAnnotations.payload(live,scopeIds);if(!isCurrent()||live!==owner||A.signature(current,scopeId)!==signature)throw Error('原图或标注已改变，层级结果未应用；未开始生成');
@@ -495,17 +518,23 @@
   record.signature=signature;record.sourceHash=marks.sourceHash;owner._annotationOrders||={};owner._annotationOrders[scopeId||'$original']=clone(record);env.changed?.();return record;
  }
  function generationOrder(node,task){
-  const states=[task.base?._generationStages,...Object.values(task.base?._generationStagesByType||{}),...Object.values(task.base?._markedGenerationStages||{})].filter(Boolean),state=states.find(s=>s.id===node._generationTask),layer=state?.plan?.layers?.[node._generationPlanIndex]||node;
+  const states=[task.base?._generationStages,...Object.values(task.base?._generationStagesByType||{}),...Object.values(task.base?._markedGenerationStages||{})].filter(Boolean),state=states.find(s=>s.id===node._generationTask),layer=state?.plan?.layers?.[node._generationPlanIndex]||(node._generationTask===task.groupId?task.plan?.layers?.[node._generationPlanIndex]:null)||node;
   const scope=node._generationScope??state?.scope?.node?.id??(node._generationTask===task.groupId?task.scope.node?.id:null)??'$original',name=String(layer.name||node.name||''),type=layer.layerType||node.type;
   const role=layer.assetKind==='background'||node.assetKind==='background'||/整图背景|全屏背景/.test(name)?0:/底板|底框|底色|面板|轨道|容器|圆底|胶囊底|按钮底(?!稿)/.test(name)?1:type==='text'?3:2;
-  return {scope,role};
+  const instruction=String(layer.instruction||'');
+  const removed=/补全被遮挡/.test(instruction)?instruction.match(/移除([^，。；]+)/)?.[1]:'';
+  const foreground=removed?removed.split(/[、和与及]/).map(word=>word.trim()).filter(Boolean):[];
+  return {scope,role,name,foreground};
  }
  function provisionalOrder(a,b,x,y){
   if(x.scope!==y.scope)return null;
   const width=Math.min(a.x+a.width,b.x+b.width)-Math.max(a.x,b.x);
   const height=Math.min(a.y+a.height,b.y+b.height)-Math.max(a.y,b.y);
   const smaller=Math.min(a.width*a.height,b.width*b.height);
-  if(!(width>0&&height>0&&smaller>0&&width*height>=smaller*.45))return null;
+  if(!(width>0&&height>0&&smaller>0))return null;
+  const behind=x.foreground.some(word=>y.name.includes(word)),ahead=y.foreground.some(word=>x.name.includes(word));
+  if(behind!==ahead)return behind?-1:1;
+  if(width*height<smaller*.45)return null;
   if(x.role!==y.role)return Math.sign(x.role-y.role);
   if(x.role===1&&a.width*a.height>smaller*1.8)return -1;
   if(x.role===1&&b.width*b.height>smaller*1.8)return 1;
@@ -668,7 +697,7 @@
  function choiceMessage(choice,index){return '我选择第'+(index+1)+'种「'+choice.label+'」：'+choice.message+'。请结合此前全部要求、原图与角色参考细化这个方案，先不生成。'}
  function annotationRequest(marks,scoped,options={}){
   if(options.compactAnalysis)return '分析标注'+(options.prompt?' · '+String(options.prompt):'');
-  const prefix=(scoped?'只处理当前选中图层“'+scoped.name+'”，不是整张原图。':'')+'默认核对同款复用：造型、颜色、材质、方向与状态一致且有明确同款依据时只制作一份，按原编号各位置独立摆放，数量文字单独处理；不同款不合并，不需要用户勾选复用。默认补全遮挡与画外部分；用户对话中的明确特殊要求优先。';
+  const prefix=(scoped?'只处理当前选中图层“'+scoped.name+'”，不是整张原图。':'')+'默认核对同款复用：造型、颜色、材质、方向与状态一致且有明确同款依据时只制作一份，按原编号各位置独立摆放，数量文字单独处理；不同款不合并，不需要用户勾选复用。默认补全遮挡与画外部分；用户对话中的明确特殊要求优先。用户填写的具体标注名称优先用于确定圈选目标，并保留为图层名称；默认色标名称可按原图识别。';
   if(['vector','text','image'].includes(options.preferredStage))return prefix+'范围为本次全部'+marks.items.filter(i=>i.layerType===options.preferredStage&&i.purpose!=='remove'&&i.strokes?.length).length+'个同类标注，不限于当前选中编号；逐一返回全部原编号的可执行参数，缺失编号明确说明，不以一个对象代替全部。'+'仅分析并准备'+({vector:'矢量图',text:'文字',image:'图片'}[options.preferredStage])+'标注的参数与原生样式，只返回这一类的拆层方案，不重新分析或规划其它类型。原图只作对应位置和遮挡参考。参数齐全后准备执行本类，已有图层保留；'+String(options.prompt||'');
   const extra=String(options.prompt||'').trim()+(['vector','text','image'].includes(options.preferredStage)?'；用户选择先生成'+({vector:'矢量图',text:'文字',image:'图片'}[options.preferredStage])+'，本次仅讨论完整分类方案，确认后仅执行所选阶段，不要自动执行其它类型。':'');
   if(marks.items.some(i=>i.purpose==='remove'))return prefix+'请根据保留/删除标注分析完整对象与遮挡补全，先讨论，不生成、修改或保存工程。保留要求：'+(marks.preserve||'其他对象完整保留')+(extra?'；'+extra:'');
@@ -776,7 +805,12 @@
     let delivery=null,orphan=null;
     for(const r of receipts){
      if(!markStillBound(marks,r.state.scope.annotations,u))continue;
-     const match=r.entries.find(e=>e.u===u&&e.l.name===l.name&&generationKind(e.l)===generationKind(l)&&equal(e.l.box,l.box)&&e.l.instruction===l.instruction&&!!e.l.completeOutsideSource===!!l.completeOutsideSource);
+     let match=r.entries.find(e=>e.u===u&&e.l.name===l.name&&generationKind(e.l)===generationKind(l)&&equal(e.l.box,l.box)&&e.l.instruction===l.instruction&&!!e.l.completeOutsideSource===!!l.completeOutsideSource);
+     // An automatically rewritten description does not invalidate an unchanged, delivered mark.
+     if(!match&&generationKind(l)==='image'&&source.entries.filter(e=>e.u===u).length===1){
+      const prior=r.entries.filter(e=>e.u===u);
+      if(prior.length===1&&generationKind(prior[0].l)==='image')match=prior[0];
+     }
      const required=backgroundLayers({layers:[l]},marks,doc)[0];
      if(match&&required.completeOutsideSource){const old=r.state.completed?.find(n=>n._generationPlanIndex===match.i&&!extentReceipt(n,required));if(old)orphan=old}
      const valid=n=>extentReceipt(n,required)&&n._generationPlanIndex===match.i&&!n.versionArchived&&!n.pendingGeneration&&(n.type!=='image'||n.src)&&!doc._discardedGenerationIds?.includes(n.id);
@@ -930,16 +964,18 @@
    if(running)throw Error('请等待当前对话结束');const owner=env.get(),ids=(binding?.ids||env.ids()).slice();if(project!==owner?._projectId)reset(true);
    if(!text.trim()||text.length>2000)throw Error('请输入2000字以内的要求');
    append({role:'user',content:text.trim()});trimHistory();persistHistory();const before=clone(binding?.before||owner),token=++revision;selectAnnotationScope(before,window.ShijieOriginalAnnotations?.scopeNode(before,ids)?.id||null);let actualAction=false,pendingFailure=null;running=true;
-   try{const body=context(before,ids,messages,provider,model,{outcomes,earlier,...(binding?.queued?{chatMark:binding.chatMark}:{})});if(binding?.priorLayers&&!body.annotations)body.layerPlan={annotations:null,layers:clone(binding.priorLayers)};if(binding?.revisePlan&&body.layerPlan)body.revisePlan=true;if(binding?.analysisStage){body.analysisStage=binding.analysisStage;if(before?._annotationLayerPlan?.analysisStage!==body.analysisStage||!text.trim().startsWith('确认按上一条助手分析方案执行生成候选，'))delete body.layerPlan;}if(binding?.compactAnalysis){body.compactAnalysis=true;if(!binding.compactContinue)delete body.layerPlan;delete body.workspace;}
+   try{const body=context(before,ids,messages,provider,model,{outcomes,earlier,...(binding?.compactAnalysis?{chatMark:null}:binding?.queued?{chatMark:binding.chatMark}:{})});if(binding?.priorLayers&&!body.annotations)body.layerPlan={annotations:null,layers:clone(binding.priorLayers)};if(binding?.revisePlan&&body.layerPlan)body.revisePlan=true;if(binding?.analysisStage){body.analysisStage=binding.analysisStage;if(before?._annotationLayerPlan?.analysisStage!==body.analysisStage||!text.trim().startsWith('确认按上一条助手分析方案执行生成候选，'))delete body.layerPlan;}if(binding?.compactAnalysis){body.compactAnalysis=true;if(!binding.compactContinue)delete body.layerPlan;delete body.workspace;}
     const attachment=body.compactAnalysis?null:binding?.queued?binding.attachment:env.attachment?.();if(attachment)body.attachment=clone(attachment);if(body.annotations&&window.ShijieOriginalAnnotations?.verifiedPayload){const marks=await ShijieOriginalAnnotations.verifiedPayload(before,body.annotationTargetId?[body.annotationTargetId]:[]);if(marks)body.annotations=marks;else throw Error('标注与当前参考图片不匹配，本次未提交；请核对标注，不会去掉标注后继续分析')}if(token!==revision||env.get()?._projectId!==owner?._projectId||!targetCurrent(env.get(),before,ids))throw Error('工程或选区已改变，本次结果未执行');let result=(!binding?.analysisStage&&!binding?.annotationScope&&!attachment&&selectedBackgroundContinuation(before,ids,messages))||await env.request(body);
+    let executeMarkedRequest=false;
     if(!binding?.annotationScope&&body.annotations?.items?.some(i=>i.strokes?.length)&&!body.attachment&&result.action==='extract'){
-     const requested=result,planning=clone(body);planning.analysisStage='image';delete planning.layerPlan;
+     const requested=result,planning=clone(body);delete planning.analysisStage;delete planning.layerPlan;
      const last=planning.messages.findLastIndex(m=>m.role==='user');planning.messages[last].content=('本次已明确要求生成标注图片。请将下面已确认的提取要求转成带原图box坐标的split图层方案，保留用户指定编号和范围，不能生成独立创作图。执行要求：'+requested.instruction+'\n'+planning.messages[last].content).slice(0,4000);
      const planned=await env.request(planning);if(!['split','discuss'].includes(planned.action)||!planned.layers?.length||planned.choices?.length)throw Error('标注拆分尚未返回可落位图层方案，本次未生图；已有图层保留');
-     body.analysisStage='image';result={...planned,action:'split',reference:body.annotationTargetId?'selection':'original',targetIds:body.annotationTargetId?[body.annotationTargetId]:[],reply:requested.reply};
+     executeMarkedRequest=/^(?:好[，, ]*|可以[，, ]*|那就)?(?:直接)?(?:生成|确认生成|开始生成|开始做|出图|执行|提取)(?:标注\s*0?\d+)?[啊吧！!。\s]*$/.test(text.trim())&&!planned.planIssues?.length;
+     delete body.analysisStage;result={...planned,action:'split',reference:body.annotationTargetId?'selection':'original',targetIds:body.annotationTargetId?[body.annotationTargetId]:[],reply:requested.reply};
     }
     let stale=!targetCurrent(env.get(),before,ids);if(token!==revision||env.get()?._projectId!==owner?._projectId||context(before,ids,[],provider,model).image!==body.image||result.action!=='discuss'&&stale)throw Error('工程或选区已改变，本次结果未执行');
-    if(result.action==='split'&&result.layers?.length)result={...result,action:'discuss',nextStep:'confirm',choices:[]};
+    if(result.action==='split'&&result.layers?.length&&!executeMarkedRequest)result={...result,action:'discuss',nextStep:'confirm',choices:[]};
     if(binding?.annotationScope&&result.action!=='discuss'){throw Error('标注方案准备阶段返回了其它操作，尚未生成；不会改做未选择的类型');}
     let previousPlan=equal(before?._annotationLayerPlan?.layers,result.layers)?clone(before?._annotationLayerPlan?.previousPlan||null):null;let previousScope=equal(before?._annotationLayerPlan?.layers,result.layers)?clone(before?._annotationLayerPlan?.previousScope||null):null,previousOffset=clone(before?._annotationLayerPlan?.previousOffset||null);const retainedText=[];if(!stale&&body.analysisStage&&result.layers?.length){const coverage=stageCoverage(body.annotations,result.layers,body.analysisStage);if(coverage.missing.length&&!result.planIssues?.length)result.planIssues=coverage.missing.map(name=>({index:-1,name,reason:'尚未提供可执行参数'}));previousPlan=retainCategoryLayers(before,result,body.annotations,body.analysisStage,body.image,body.annotationTargetId||null)||previousPlan;previousScope=result._previousScope||previousScope;previousOffset=result._previousOffset||previousOffset;}
     if(!stale&&body.annotations&&result.action==='discuss'&&!result.layers?.length){selectAnnotationScope(env.get(),body.annotationTargetId||null);delete before._annotationLayerPlan;delete env.get()._annotationLayerPlan;}
@@ -986,8 +1022,42 @@
  const liveProgress=window.ShijieLiveProgress?.mount(panel,()=>studio.adapter.get());api.reportProgress=event=>{if(singleTask?.running&&!singleTask.stopping&&event.source==='assistant')singleTask.progress=event.message||singleTask.progress;panel.dataset.singleProgress=String(event.source==='assistant'&&singleTask?.running===true);const focus=event.source==='assistant'&&singleTask?.running?String(singleTask.number).padStart(2,'0')+' '+singleTask.label:'';return liveProgress?.update({...event,focus,projectId:event.owner?._projectId||event.projectId||studio.adapter.get()?._projectId||'@blank',objects:event.objects||activeMarkedObjects||window.ShijieLiveProgress.annotationItems(event.owner||studio.adapter.get())})};api.finishProgress=(source,message,taskId,owner)=>liveProgress?.finish(source,message,taskId,owner?._projectId);api.recordTiming=(owner,record)=>{const current=studio.adapter.get();if(!owner||current?._projectId!==owner._projectId)return;if(window.ShijieLiveProgress?.recordTiming(current,record)){changed();liveProgress?.sync();if(record.status!=='running')Promise.resolve(studio.saveCheckpoint('记录AI任务耗时')).catch(e=>status('耗时记录仍在页面，保存失败：'+e.message));}};
  const prepareAnnotationOrder=async(owner,ids=[],progress=()=>{},current=()=>true)=>{const acquired=!busy;if(acquired){busy=true;render()}try{return await ensureAnnotationOrder(owner,ids,progress,current,{get:()=>studio.adapter.get(),provider:provider.value,model:model.value,request:requestAssistant,changed:()=>changed()})}finally{if(acquired){busy=false;updateButtons();render()}}};
  if(!window.SHIJIE){provider.querySelector('option[value=auto]')?.remove();}
- let taskWatchRevision=0,preparingRequest=false,lastActionRecovery=null;
- async function receiveExistingTask(owner,record,output,complete,id,watch){if(!stageCurrent(owner,record))return;const live=owner._generationStages?.id===record.id?owner._generationStages:stageForKind(owner,record.analysisStage,owner._generationStages),schedule=clone(live?.id===record.id?live:record);const priorCompleted=clone(liveCompleted(owner,schedule.completed||[])),doneIndices=new Set(priorCompleted.map(n=>n._generationPlanIndex)),mergeCompleted=nodes=>[...new Map([...priorCompleted,...clone(nodes)].filter(n=>!owner._discardedGenerationIds?.includes(n.id)).map(n=>[n._generationPlanIndex??n.id,n])).values()];schedule.resourceStats=clone(output._generationStage?.reuseStats||schedule.resourceStats||null);output={...output,nodes:output.nodes.filter(n=>n._generationPlanIndex==null||!doneIndices.has(n._generationPlanIndex)||priorCompleted.some(old=>old.id===n.id))};const task={base:clone(owner),scope:clone(record.scope),plan:{...clone(record.plan),layers:record.deliveryLayers||record.plan.layers},phased:true,appendOnly:true,started:true,seen:new Set([...owner.nodes.map(n=>n.id),...(owner._discardedGenerationIds||[])]),groupId:record.id,dx:schedule.dx||0,dy:schedule.dy||0,regeneration:clone(schedule._imageRegeneration||null),regenerationStage:schedule};let snapshot=null;const receive=createLayerReceiver({get:()=>studio.adapter.get(),prepare:raw=>{snapshot=raw;return compactGenerated(raw,task.seen)},grow:next=>next,commit:async(current,next)=>{if(watch!==taskWatchRevision||studio.adapter.get()!==owner||!stageCurrent(owner,record))throw Error('参考或当前请求已改变，旧结果继续保留');recoverStageState(current,next,schedule,snapshot,task);schedule.completed=mergeCompleted(snapshot.nodes);schedule.pendingJobId=id;schedule.blocked=false;storeGenerationStage(next,schedule);await studio.adapter.commit(()=>{if(watch!==taskWatchRevision||studio.adapter.get()!==owner)throw Error('请求已改变');Object.assign(current,next)},'生成前自动接收已有图层');studio.sync(false)},save:async()=>{}},task);await receive(output,complete);if(watch===taskWatchRevision&&studio.adapter.get()===owner){schedule.completed=mergeCompleted(output.nodes);schedule.pendingJobId=id;schedule.blocked=false;storeGenerationStage(owner,schedule);}}
+ let taskWatchRevision=0,preparingRequest=false,lastActionRecovery=null,boundReload=null;
+ function currentReload(owner,kind,jobId){
+  const handle=window.ShijieSplitReload?.current();
+  return handle&&handle.projectId===owner?._projectId&&handle.kind===kind&&(!jobId||handle.jobId===jobId)?handle:null;
+ }
+ function bindReload(owner){
+  const handle=window.ShijieSplitReload?.current();
+  if(!handle?.resuming||handle.projectId!==owner?._projectId||!['analysis','generation'].includes(handle.kind))return null;
+  if(boundReload?.handle===handle&&boundReload.owner===owner)return handle;
+  if(handle.kind==='analysis'&&!owner._assistantPendingTask&&handle.details?.received){
+   boundReload={handle,owner};
+   window.ShijieSplitReload.finish(handle).catch(error=>status('清理分析任务缓存失败：'+error.message));
+   return null;
+  }
+  const records=handle.kind==='analysis'?[owner._assistantPendingTask]:generationStates(owner).filter(s=>s.id===handle.details?.stageId);
+  const matching=records.filter(s=>s&&s.projectId===handle.projectId&&(!s.pendingJobId||s.pendingJobId===handle.jobId));
+  if(matching.length){
+   for(const record of matching){record.pendingJobId=handle.jobId;record.blocked=!handle.jobId;delete record.terminalStatus}
+   boundReload={handle,owner};
+  }
+  return handle;
+ }
+ function unconfirmedReload(owner){
+  const handle=currentReload(owner,'analysis')||currentReload(owner,'generation');
+  return handle&&!handle.jobId&&(handle.resuming||handle.details?.submissionUnknown)?handle:null;
+ }
+ function reportRecoveredProgress(owner,kind,taskId,value,phase,fallback){
+  const handle=currentReload(owner,kind,taskId),message=value.message||handle?.message||fallback;
+  if(handle)window.ShijieSplitReload.progress(handle,value.progress,message);
+  api.reportProgress({owner,taskId,source:kind+'-recovery',phase,message,startedAt:handle?.details?.timingStartedAt??handle?.startedAt,running:true});
+ }
+ function isConnectionError(error){return error instanceof TypeError||error.status>=500||/网络|连接|超时|请求失败|fetch|network|timeout/i.test(error.message||'')}
+ function reloadTimingDetails(){
+  return timingRecord?{timingId:timingRecord.id,timingStartedAt:timingRecord.startedAt,understandingMs:timing.read()?.understandingMs||0}:{};
+ }
+ async function receiveExistingTask(owner,record,output,complete,id,watch,restoring=false){if(!stageCurrent(owner,record))return;const live=owner._generationStages?.id===record.id?owner._generationStages:stageForKind(owner,record.analysisStage,owner._generationStages),schedule=clone(live?.id===record.id?live:record);const priorCompleted=clone(liveCompleted(owner,schedule.completed||[])),doneIndices=new Set(priorCompleted.map(n=>n._generationPlanIndex)),mergeCompleted=nodes=>[...new Map([...priorCompleted,...clone(nodes)].filter(n=>!owner._discardedGenerationIds?.includes(n.id)).map(n=>[n._generationPlanIndex??n.id,n])).values()];schedule.resourceStats=clone(output._generationStage?.reuseStats||schedule.resourceStats||null);output={...output,nodes:output.nodes.filter(n=>n._generationPlanIndex==null||!doneIndices.has(n._generationPlanIndex)||priorCompleted.some(old=>old.id===n.id))};const task={base:clone(owner),scope:clone(record.scope),plan:{...clone(record.plan),layers:record.deliveryLayers||record.plan.layers},phased:true,appendOnly:!restoring||!!record.plan.directMarked,started:!restoring||!!(schedule.completed.length||schedule.retainedText?.length||schedule.previousPlan?.completed?.length||schedule._imageRegeneration),seen:new Set([...owner.nodes.map(n=>n.id),...(owner._discardedGenerationIds||[])]),groupId:record.id,dx:schedule.dx||0,dy:schedule.dy||0,regeneration:clone(schedule._imageRegeneration?.normalMode?null:schedule._imageRegeneration||null),regenerationStage:schedule};let snapshot=null;const receive=createLayerReceiver({get:()=>studio.adapter.get(),prepare:raw=>{snapshot=reconcileRetainedText(raw,schedule.retainedText||[]);return compactGenerated(snapshot,task.seen)},grow:next=>next,commit:async(current,next)=>{if(watch!==taskWatchRevision||studio.adapter.get()!==owner||!stageCurrent(owner,record))throw Error('参考或当前请求已改变，旧结果继续保留');recoverStageState(current,next,schedule,snapshot,task);schedule.completed=mergeCompleted(snapshot.nodes);schedule.pendingJobId=id;schedule.blocked=false;storeGenerationStage(next,schedule);await studio.adapter.commit(()=>{if(watch!==taskWatchRevision||studio.adapter.get()!==owner)throw Error('请求已改变');Object.assign(current,next)},'生成前自动接收已有图层');studio.sync(false)},completed:()=>studio.setInitial(owner,{generatedResults:true}),save:async()=>{}},task);await receive(output,complete);if(watch===taskWatchRevision&&studio.adapter.get()===owner){schedule.completed=mergeCompleted(output.nodes);schedule.pendingJobId=id;schedule.blocked=false;storeGenerationStage(owner,schedule);}}
  function readTaskOnce(id){let timer;return Promise.race([ShijieSmartSplit.assistantTask(id),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('原任务查询超时，原记录继续保留')),20000)})]).finally(()=>clearTimeout(timer));}
  async function inspectGenerationTask(owner,id,record){
   try{return await readTaskOnce(id)}
@@ -1009,6 +1079,12 @@
  }
  async function canStart(owner){
   if(preparingRequest||busy||studio.isBusy()||studio.adapter.get()!==owner)return false;
+  const existing=bindReload(owner)||currentReload(owner,'generation')||currentReload(owner,'analysis');
+  if(existing){
+   autoRecoveryPaused.delete(owner._projectId);
+   notice.textContent=existing.jobId?'正在接回原任务，请等待回传完成。':'原任务的提交状态待确认，尚未收到任务编号。';
+   status(notice.textContent);resumeTrackedTask();return false;
+  }
   preparingRequest=true;autoRecoveryPaused.delete(owner?._projectId);
   const watch=++taskWatchRevision,stillHere=()=>watch===taskWatchRevision&&studio.adapter.get()===owner;
   lastActionRecovery=null;
@@ -1100,6 +1176,8 @@
   const job=generationStates(owner).filter(s=>s.kind!=='analysis'&&s.pendingJobId).map(state=>({id:state.pendingJobId,state})).find(j=>j.state.plan?.layers?.length);
   if(!job)return false;
   const watch=taskWatchRevision,stillHere=()=>watch===taskWatchRevision&&studio.adapter.get()===owner;
+  const handle=currentReload(owner,'generation',job.id);
+  if(handle)reportRecoveredProgress(owner,'generation',job.id,handle,'split','正在接回原批次');
   const initial=new Set(owner.nodes.map(n=>n.id));
   opened(true);render();
   let attempts=0;
@@ -1109,21 +1187,22 @@
     try{value=await inspectGenerationTask(owner,job.id,job.state);attempts=0}
     catch(error){
      if(!stillHere())break;
-     if(++attempts>=3)throw error;
+     if(++attempts>=3&&(!handle||!isConnectionError(error)))throw error;
      activeProgress='回传连接中断，正在重新读取原任务…';
      api.reportProgress({owner,source:'generation-recovery',taskId:job.id,phase:'split',message:activeProgress});
-     await new Promise(resolve=>setTimeout(resolve,1500*attempts));continue;
+     await new Promise(resolve=>setTimeout(resolve,Math.min(10000,1500*attempts)));continue;
     }
     if(!stillHere())break;
     const state=value.deliveryPending?'delivery-pending':value.status,output=value.result||value.partial;
     activePhase=state==='queued'?'queued':'split';
     activeProgress=value.message||'正在接回原批次生成结果';
-    if(!generationJobTerminal(state))api.reportProgress({owner,source:'generation-recovery',taskId:job.id,phase:activePhase,message:activeProgress});
+    if(!generationJobTerminal(state))reportRecoveredProgress(owner,'generation',job.id,value,activePhase,activeProgress);
     const live=generationStates(owner).find(s=>s.pendingJobId===job.id&&s.id===job.state.id)||job.state;
-    if(stageCurrent(owner,live)&&output?.nodes?.length){
-     await receiveExistingTask(owner,live,output,state==='completed',job.id,watch);
+    if(stageCurrent(owner,live)&&output?.nodes?.length&&(generationJobTerminal(state)||output.nodes.some(n=>!live.completed?.some(old=>old.id===n.id)))){
+     await receiveExistingTask(owner,live,output,state==='completed',job.id,watch,!!handle);
      if(!stillHere())break;
      await studio.saveCheckpoint('接回原批次生成结果');
+     if(handle)await window.ShijieSplitReload.snapshot(handle,owner);
     }
     if(generationJobTerminal(state)){
      recordTerminalTask(owner,job.id,state);
@@ -1133,7 +1212,16 @@
      receiveBackgroundFiles(output,owner);
      const failures=output?.recognition?.vectorReviewWarnings||[];
      notice.textContent=count+(state==='failed'||state==='cancelled'?(value.message||'原批次未全部完成。'):state==='expired'?(added?'':'原任务记录已过期，现有图层已保留。'):failures.length?failures.length+' 项未完成，包括 '+failures.slice(0,3).map(w=>w.name).join('、')+'。':added?'':'原批次已结束，已有图层仍在原工程。');
-     if(state==='completed'&&added)try{await studio.saveGenerated(owner)}catch(error){notice.textContent+=' 自动保存失败，请点击保存工程。'}
+     const delivered=added>0||!!(handle&&output?.nodes?.some(n=>!handle.details.priorIds?.includes(n.id)&&owner.nodes.some(l=>l.id===n.id&&l._generationTask===live.id)));
+     if(handle&&delivered&&state==='completed'){
+      const endedAt=Date.now(),startedAt=handle.details.timingStartedAt??handle.startedAt,totalMs=Math.max(0,endedAt-startedAt),understandingMs=Math.min(handle.details.understandingMs??0,totalMs);
+      api.recordTiming(owner,{id:handle.details.timingId||handle.key,startedAt,endedAt,kind:'split',totalMs,understandingMs,splitMs:totalMs-understandingMs,status:'completed'});
+     }
+     if(state==='completed'&&delivered)try{await studio.saveGenerated(owner)}catch(error){
+      if(handle){for(const s of generationStates(owner))if(s.id===live.id)s.pendingJobId=job.id;throw Error('接回结果自动保存失败，请点击保存工程：'+error.message)}
+      notice.textContent+=' 自动保存失败，请点击保存工程。'
+     }
+     if(handle)await window.ShijieSplitReload.finish(handle);
      break;
     }
     if(!generationJobPending(state))throw Error('无法确认原批次状态');
@@ -1158,7 +1246,7 @@
  const batchBody=generationPanel.querySelector('#assistant-batch-controls');
  const analyzeAnnotations=document.createElement('button');
  analyzeAnnotations.type='button';analyzeAnnotations.dataset.analyzeAnnotations='';analyzeAnnotations.disabled=true;
- analyzeAnnotations.textContent='分析标注';analyzeAnnotations.title='一次为当前原图或图层的全部标注准备拆分方案';
+ analyzeAnnotations.textContent='分析并生成';analyzeAnnotations.title='一次为当前原图或图层的全部标注准备拆分方案';
  document.querySelector('#original-annotations .original-auto-actions')?.append(analyzeAnnotations);
  let analyzingMarks=false;
  function syncAnnotationAnalysis(){
@@ -1171,15 +1259,46 @@
    (prior.targetId||null)===(context?.targetId||null)&&annotationEqual(prior.annotations,context?.marks));
   analyzeAnnotations.disabled=!units.length||analyzingMarks||context?.blocked||busy||studio.isBusy();
   analyzeAnnotations.dataset.continue=String(canContinue);
-  analyzeAnnotations.textContent=analyzingMarks?'分析中…':ready?'重新分析':canContinue?'补分析':'分析标注';
-  analyzeAnnotations.title=canContinue?'仅补充尚缺的图层参数':'为已标注对象准备可直接拆图的清单';
+  analyzeAnnotations.textContent='分析并生成';
+  analyzeAnnotations.title=canContinue?'仅补充尚缺的图层参数':'分析全部标注，方案齐全后直接生成';
  }
  analyzeAnnotations.onclick=async()=>{
   const context=window.ShijieOriginalAnnotations?.analysisContext?.();
   if(!context||analyzeAnnotations.disabled)return;
   const compactContinue=analyzeAnnotations.dataset.continue==='true';
   analyzingMarks=true;syncAnnotationAnalysis();
-  try{await api.sendAnnotations(context.doc,context.targetId?[context.targetId]:[],{operation:'reference',keepAnnotationPanel:true,compactAnalysis:true,compactContinue})}
+  try{
+   let resume=compactContinue;
+   let previous=resume?(context.doc._annotationLayerPlan?.layers?.length||0):0;
+   const maximum=markedUnits(context.marks).length;
+   let owner=context.doc;
+   for(let batch=0;batch<maximum;batch++){
+    const ready=currentMarkedView(owner,context.marks,context.targetId);
+    if(ready.length>0&&ready.every(e=>e.l))break;
+    await api.sendAnnotations(owner,context.targetId?[context.targetId]:[],{operation:'reference',keepAnnotationPanel:true,compactAnalysis:true,compactContinue:resume});
+    const current=window.ShijieOriginalAnnotations?.analysisContext?.();
+    if(!current||current.doc._projectId!==context.doc._projectId||current.targetId!==context.targetId||!annotationEqual(current.marks,context.marks))break;
+    syncAnnotationAnalysis();
+    if(analyzeAnnotations.dataset.continue!=='true')break;
+    const count=current.doc._annotationLayerPlan?.layers?.length||0;
+    if(count<=previous){
+     notice.textContent='本轮没有补齐新的标注。已准备的方案已保留，可以再次点击「分析并生成」。';
+     status(notice.textContent);
+     break
+    }
+    previous=count;resume=true;owner=current.doc;
+   }
+   const live=window.ShijieOriginalAnnotations?.analysisContext?.();
+   if(!live||live.blocked||live.doc._projectId!==context.doc._projectId||live.targetId!==context.targetId||!annotationEqual(live.marks,context.marks))return;
+   const entries=currentMarkedView(live.doc,live.marks,live.targetId);
+   if(entries.length>0&&entries.every(e=>e.l)){
+    const pending=entries.filter(entry=>!entry.delivery||!live.doc.nodes.some(node=>node.id===entry.delivery.node.id));
+    if(!pending.length){notice.textContent='所有标注已有结果。';status(notice.textContent);return}
+    const scopeIds=live.targetId?[live.targetId]:[];
+    await prepareAnnotationOrder(live.doc,scopeIds,message=>{notice.textContent=message;status(message)},()=>studio.adapter.get()===live.doc);
+    await runMarkedSelection(live.doc,scopeIds,live.marks,[...new Set(pending.map(entry=>entry.u))],{prepare:false});
+   }
+  }
   catch(error){notice.textContent=error.message;status(notice.textContent)}
   finally{analyzingMarks=false;syncAnnotationAnalysis()}
  };
@@ -1219,6 +1338,40 @@
   return [...ids];
  }
  const checkedRows=new WeakSet();
+ const regenerateMark=document.createElement('button');
+ regenerateMark.type='button';regenerateMark.className='primary';regenerateMark.textContent='重新生成';regenerateMark.hidden=true;
+ markControls.append(regenerateMark);
+ const regenerationFeedback=document.createElement('span');
+ regenerationFeedback.setAttribute('role','status');markControls.append(regenerationFeedback);
+ regenerateMark.onclick=async()=>{
+  const feedback=message=>{regenerationFeedback.textContent=message;};
+  try{
+  if(busy||studio.isBusy()){feedback('当前任务仍在运行');return}
+  const owner=studio.adapter.get(),action=window.ShijieOriginalAnnotations.currentAction();
+  if(!action||action.disabled){feedback('当前标注暂不可生成，请检查所选标注');return}
+  const rows=selectionEntries(owner,action).filter(e=>e.l&&e.delivery&&owner.nodes.some(n=>n.id===e.delivery.node.id));
+  if(!rows.length){feedback('所选标注没有可重新生成的已交付图层');return}
+  const ids=action.targetId?[action.targetId]:[],marks=window.ShijieOriginalAnnotations.payload(owner,ids);
+  const annotations=selectedMarks(marks,[...new Set(rows.map(e=>e.u))]);
+  const plan={action:'split',directMarked:true,markedScope:annotations,name:action.label||'圈选对象',reference:action.targetId?'selection':'original',targetIds:ids,layers:projectedLayers(rows)};
+  feedback('正在准备重新生成 '+rows.length+' 项…');
+  const existing=currentReload(owner,'generation');
+  if(existing?.jobId&&!resumingTask&&!preparingRequest&&!busy&&!studio.isBusy()){
+   bindReload(owner);resumingTask=true;
+   try{await recoverPendingJob(owner)}finally{resumingTask=false}
+   if(studio.adapter.get()!==owner)return;
+   if(currentReload(owner,'generation')){feedback(notice.textContent||'原任务仍在回传');return}
+  }
+  if(!await canStart(owner)||studio.adapter.get()!==owner){feedback(notice.textContent||'正在处理已有任务');return}
+  feedback('正在重新生成 '+rows.length+' 项…');
+  busy=true;render();
+  try{
+   stageSelect.value=generationKind(rows[0].l);timingOwner=owner;timing.start(true);
+   await executePlan(plan,owner,ids,[],()=>studio.adapter.get()?._projectId===action.projectId,undefined,false,new Set(rows.map(e=>generationKind(e.l))).size>1,true);
+  }catch(error){notice.textContent=error.message;status(error.message)}
+  finally{if(splitLocked){splitLocked=false;setBusy(false)}await stopAndSaveTiming();busy=false;updateButtons();render();feedback(notice.textContent)}
+  }catch(error){feedback(error.message);notice.textContent=error.message;status(error.message)}
+ };
  function paintCurrent(){
   const A=window.ShijieOriginalAnnotations,doc=studio.adapter.get(),action=A?.currentAction?.();
   const markPanel=document.getElementById('original-annotations');
@@ -1247,6 +1400,10 @@
   generationPanel.dataset.singleRunning=String(running);
   markResult.textContent=running?(task.progress||'正在处理…')+' · '+duration(Date.now()-task.startedAt):task?.error||(task?.message&&resultIds.length?task.message:onCanvas?'已有结果':delivered?'结果可接回':rows.some(e=>e.orphan&&!e.delivery)?'已有图层待核对':resultIds.length?'部分已有结果':'');
   markResult.title=markResult.textContent;markResult.hidden=!markResult.textContent;markControls.dataset.delivered=String(onCanvas);
+  const regenerable=new Set(rows.filter(e=>e.l&&e.delivery&&doc.nodes.some(n=>n.id===e.delivery.node.id)).map(e=>e.u));
+  regenerateMark.hidden=!action||!regenerable.size;
+  regenerateMark.textContent=action?.selection?.length>1?'重新生成所选（'+regenerable.size+'）':'重新生成';
+  regenerateMark.disabled=busy||studio.isBusy()||!!action?.disabled;
   const direct=markControls.querySelector('[data-direct-marked-image]');
   if(direct&&!onCanvas&&delivered)direct.textContent='接回已有结果';
   if(direct&&rows.length&&rows.every(e=>e.orphan&&!e.delivery))direct.textContent='核对已有结果';
@@ -1358,18 +1515,36 @@
  function selected(){const roots=studio.roots(),doc=studio.adapter.get(),ids=effectiveSelection(doc,studio.adapter.leafIds?studio.adapter.leafIds(roots):roots),mark=window.ShijieOriginalAnnotations?.chatTarget?.();if(!mark)return ids;try{return annotationChatSelection(doc,ids,mark)}catch{return []}}
  function targetLabel(){const doc=studio.adapter.get(),mark=window.ShijieOriginalAnnotations?.chatTarget?.();if(mark?.selection?.length>1)return '已选 '+mark.selection.length+' 项标注';if(mark)return '当前对象：标注'+String(mark.number).padStart(2,'0')+' '+(mark.label||'当前对象');const ids=selected();return !doc?'当前对象：新图片':ids.length===1?'当前对象：'+targetName(studio.adapter.entries().get(ids[0])?.node.name):ids.length?'当前对象：'+ids.length+' 个图层':'当前对象：'+(doc.title||'当前整图')+' · 整图'}
  const autoRecoveryPaused=new Set();let resumingTask=false;
- function resumeTrackedTask(){const owner=studio.adapter.get();if(resumingTask||preparingRequest||busy||studio.isBusy()||!owner||autoRecoveryPaused.has(owner._projectId)||!generationStates(owner).some(s=>s.pendingJobId))return;resumingTask=true;Promise.resolve().then(()=>{if(studio.adapter.get()===owner&&!busy&&!studio.isBusy())return owner._assistantPendingTask?resumeAnalysisTask(owner):recoverPendingJob(owner)}).catch(e=>{autoRecoveryPaused.add(owner._projectId);notice.textContent=e.message}).finally(()=>{resumingTask=false;if(!autoRecoveryPaused.has(owner._projectId)&&studio.adapter.get()===owner&&generationStates(owner).some(s=>s.pendingJobId))setTimeout(()=>{if(studio.adapter.get()===owner&&!busy&&!studio.isBusy())resumeTrackedTask()},1500)})}
+ function resumeTrackedTask(){const owner=studio.adapter.get();if(owner)bindReload(owner);if(resumingTask||preparingRequest||busy||studio.isBusy()||!owner||autoRecoveryPaused.has(owner._projectId)||!generationStates(owner).some(s=>s.pendingJobId))return;resumingTask=true;Promise.resolve().then(()=>{if(studio.adapter.get()===owner&&!busy&&!studio.isBusy())return owner._assistantPendingTask?resumeAnalysisTask(owner):recoverPendingJob(owner)}).catch(e=>{autoRecoveryPaused.add(owner._projectId);notice.textContent=e.message}).finally(()=>{resumingTask=false;if(!autoRecoveryPaused.has(owner._projectId)&&studio.adapter.get()===owner&&generationStates(owner).some(s=>s.pendingJobId))setTimeout(()=>{if(studio.adapter.get()===owner&&!busy&&!studio.isBusy())resumeTrackedTask()},1500)})}
  const chatViewport=createChatViewport(log);
- function render(){renderBackgroundFiles(studio.adapter.get());if(rejectedOwner&&rejectedOwner!==studio.adapter.get()){rejectedPreview.replaceChildren();rejectedPreview.hidden=true;rejectedOwner=null}liveProgress?.sync();restorePreparedAnalysis();resumeTrackedTask();if(attachment&&attachmentOwner!==studio.adapter.get())clearAttachment();attachmentPreview.querySelector('button').disabled=busy||studio.isBusy();flow.synchronize();renderTiming();if(confirmation&&!confirmationCurrent())confirmation=null;confirmGeneration.hidden=!confirmation?.canConfirm||busy;confirmGeneration.disabled=busy||studio.isBusy();stageUI();choiceButtons.replaceChildren();choiceButtons.hidden=!confirmation?.choices?.length||busy;for(const [index,choice] of (confirmation?.choices||[]).entries()){const button=document.createElement('button');button.type='button';button.textContent=(index+1)+'. '+choice.label;button.title=choice.message;button.disabled=busy||studio.isBusy();button.onclick=()=>{if(!confirmationCurrent()){confirmation=null;notice.textContent='参考内容已改变，请重新说明方案。';render();return}return sendMessage(choiceMessage(choice,index),confirmation)};choiceButtons.append(button)}if(pending&&studio.adapter.get()?._projectId!==pending.owner?._projectId){window.ShijieCanvasComparison?.close();pending=null;notice.textContent='已切换工程，候选保留在原工程的候选记录中。'}else if(pending&&!targetCurrent(studio.adapter.get(),pending.before,pending.selectionIds)){notice.textContent='目标内容已修改，候选已保留；请先恢复生成时目标内容再应用，或下载候选另作素材。';}const messages=flow.messages();chatViewport.update(studio.adapter.get()?._projectId||'$blank',JSON.stringify([messages,streamingText&&busy?streamingText:'',generationStates(studio.adapter.get()).some(s=>s._retiredJobs?.length)]),()=>{if(messages.length){log.replaceChildren();for(const m of messages){const p=document.createElement('p');p.className=m.role;const label=m.role==='user'?'你：':generationStates(studio.adapter.get()).some(s=>s._retiredJobs?.length)&&/原任务.*(?:待取回|须先核对)|待取回的原任务|等待回传[：:]/.test(m.content)?'助手（历史记录，旧等待已解除）：':'助手：';p.textContent=label+(m.role==='user'?conversationText(m):m.content);log.append(p)}}else{log.replaceChildren();const empty=document.createElement('p');empty.className='assistant-empty';empty.textContent='直接告诉我想怎么处理，例如：把这个角色的头单独拆出来。';log.append(empty)}if(streamingText&&busy){const p=document.createElement('p');p.className='assistant assistant-stream';p.textContent=streamingText;log.append(p);}});q('[data-send]').disabled=!input.value.trim()&&!attachment;q('[data-stop]').hidden=!busy&&!generationStates(studio.adapter.get()).some(s=>s.pendingJobId);input.disabled=false;input.placeholder=busy||studio.isBusy()?'可追加要求，当前任务结束后处理':'说说你想怎么改…可直接粘贴图片';provider.disabled=model.disabled=busy;q('[data-connect]').disabled=busy;const settingsButton=document.getElementById('assistant-model-settings');if(settingsButton)settingsButton.disabled=busy||studio.isBusy();q('[data-scope]').textContent=targetCaption(targetLabel().replace(/^当前对象：/,''));q('[data-scope]').title=q('[data-scope]').textContent;q('[data-preview]').hidden=true;q('[data-apply]').disabled=busy||!pending?.hasChanges;q('[data-apply]').textContent=pending?.incomplete?'确认应用已完成部分':'确认应用';}
+ function render(){renderBackgroundFiles(studio.adapter.get());if(rejectedOwner&&rejectedOwner!==studio.adapter.get()){rejectedPreview.replaceChildren();rejectedPreview.hidden=true;rejectedOwner=null}liveProgress?.sync();restorePreparedAnalysis();resumeTrackedTask();if(attachment&&attachmentOwner!==studio.adapter.get())clearAttachment();attachmentPreview.querySelector('button').disabled=busy||studio.isBusy();flow.synchronize();renderTiming();if(confirmation&&!confirmationCurrent())confirmation=null;confirmGeneration.hidden=!confirmation?.canConfirm||busy;confirmGeneration.disabled=busy||studio.isBusy();stageUI();choiceButtons.replaceChildren();choiceButtons.hidden=!confirmation?.choices?.length||busy;for(const [index,choice] of (confirmation?.choices||[]).entries()){const button=document.createElement('button');button.type='button';button.textContent=(index+1)+'. '+choice.label;button.title=choice.message;button.disabled=busy||studio.isBusy();button.onclick=()=>{if(!confirmationCurrent()){confirmation=null;notice.textContent='参考内容已改变，请重新说明方案。';render();return}return sendMessage(choiceMessage(choice,index),confirmation)};choiceButtons.append(button)}if(pending&&studio.adapter.get()?._projectId!==pending.owner?._projectId){window.ShijieCanvasComparison?.close();pending=null;notice.textContent='已切换工程，候选保留在原工程的候选记录中。'}else if(pending&&!targetCurrent(studio.adapter.get(),pending.before,pending.selectionIds)){notice.textContent='目标内容已修改，候选已保留；请先恢复生成时目标内容再应用，或下载候选另作素材。';}const messages=flow.messages();chatViewport.update(studio.adapter.get()?._projectId||'$blank',JSON.stringify([messages,streamingText&&busy?streamingText:'',generationStates(studio.adapter.get()).some(s=>s._retiredJobs?.length)]),()=>{if(messages.length){log.replaceChildren();for(const m of messages){const p=document.createElement('p');p.className=m.role;const label=m.role==='user'?'你：':generationStates(studio.adapter.get()).some(s=>s._retiredJobs?.length)&&/原任务.*(?:待取回|须先核对)|待取回的原任务|等待回传[：:]/.test(m.content)?'助手（历史记录，旧等待已解除）：':'助手：';p.textContent=label+(m.role==='user'?conversationText(m):m.content);log.append(p)}}else{log.replaceChildren();const empty=document.createElement('p');empty.className='assistant-empty';empty.textContent='直接告诉我想怎么处理，例如：把这个角色的头单独拆出来。';log.append(empty)}if(streamingText&&busy){const p=document.createElement('p');p.className='assistant assistant-stream';p.textContent=streamingText;log.append(p);}});q('[data-send]').disabled=!input.value.trim()&&!attachment;const waitingWithoutId=unconfirmedReload(studio.adapter.get());q('[data-stop]').hidden=!busy&&!waitingWithoutId&&!generationStates(studio.adapter.get()).some(s=>s.pendingJobId);if(!busy&&!q('[data-stop]').disabled)q('[data-stop]').textContent=waitingWithoutId?'结束本页等待':'停止';input.disabled=false;input.placeholder=busy||studio.isBusy()?'可追加要求，当前任务结束后处理':'说说你想怎么改…可直接粘贴图片';provider.disabled=model.disabled=busy;q('[data-connect]').disabled=busy;const settingsButton=document.getElementById('assistant-model-settings');if(settingsButton)settingsButton.disabled=busy||studio.isBusy();q('[data-scope]').textContent=targetCaption(targetLabel().replace(/^当前对象：/,''));q('[data-scope]').title=q('[data-scope]').textContent;q('[data-preview]').hidden=true;q('[data-apply]').disabled=busy||!pending?.hasChanges;q('[data-apply]').textContent=pending?.incomplete?'确认应用已完成部分':'确认应用';}
  const timing=createTiming(),timingLabel=document.createElement('p');timingLabel.className='assistant-timing';timingLabel.hidden=true;/* Footer status and the assistant task card share actual progress. */notice.hidden=true;new MutationObserver(()=>{if(timing.read()?.running)renderTiming();else if(notice.textContent)status(notice.textContent+(studio.adapter.get()===timingOwner&&timingLabel.textContent?' · '+timingLabel.textContent:''))}).observe(notice,{childList:true,characterData:true,subtree:true});let timingOwner=null,activePhase='',activeProgress='',splitLocked=false;
  let timingRecord=null;const startTiming=timing.start.bind(timing),stopTiming=timing.stop.bind(timing);timing.start=(generating=false)=>{startTiming(generating);timingRecord={id:crypto.randomUUID(),owner:timingOwner,startedAt:Date.now(),finished:false};};timing.stop=()=>{const result=stopTiming();if(result&&timingRecord&&!timingRecord.finished){timingRecord.finished=true;const message=notice.textContent||activeProgress;api.finishProgress('assistant',message,timingRecord.id,timingRecord.owner);api.recordTiming(timingRecord.owner,{id:timingRecord.id,startedAt:timingRecord.startedAt,endedAt:Date.now(),kind:result.elapsedMs===null?'understanding':'split',totalMs:result.totalMs,understandingMs:result.understandingMs,splitMs:result.elapsedMs,status:/已停止|取消/.test(message)?'cancelled':/失败|未完成|未生成/.test(message)?'failed':result.elapsedMs!==null&&!timingRecord.generatedOwner?'no-delivery':'completed'});}return result;};
 
+ let pendingGeneratedSave=null;
+ async function saveDeliveredGeneration(owner){
+  const pending=pendingGeneratedSave?.owner===owner?pendingGeneratedSave:null;
+  try{await studio.saveGenerated(owner)}
+  catch(error){
+   if(pending){
+    pending.schedule.pendingJobId=pending.handle.jobId;pending.schedule.blocked=true;
+    storeGenerationStage(owner,pending.schedule);
+    autoRecoveryPaused.add(owner._projectId);
+    pendingGeneratedSave=null;
+   }
+   throw error;
+  }
+  if(pending&&studio.adapter.get()===owner){
+   await window.ShijieSplitReload.finish(pending.handle);
+   pendingGeneratedSave=null;
+  }
+ }
  async function stopAndSaveTiming(){
   const record=timingRecord,owner=record?.generatedOwner;
   if(owner&&!record.owner)record.owner=owner;
   const result=timing.stop();
   if(owner&&studio.adapter.get()===owner){
-   try{await studio.saveGenerated(owner)}
+   try{await saveDeliveredGeneration(owner)}
    catch{notice.textContent+=' 自动保存失败，请点击保存工程。'}
   }
   return result;
@@ -1377,8 +1552,8 @@
  function renderTiming(){const t=timing.read(),same=studio.adapter.get()===timingOwner;timingLabel.hidden=true;if(!t)return;if(!t.running&&same&&!busy){const button=document.getElementById('recognize');if(button&&/^(拆分中|生成中|接收结果中|保存中|AI理解中)/.test(button.textContent)){button.textContent=studio.adapter.get()?._generationStages?'分阶段生成':'任务已结束';button.disabled=studio.isBusy();}}const running=t.running&&same;if(running&&activePhase==='saving')return;if(running&&activePhase==='delivery'){api.reportProgress({owner:timingOwner,source:'assistant',taskId:timingRecord?.id,phase:'delivery',message:activeProgress,running:true});q('[data-scope]').textContent=targetLabel();status(activeProgress);const stage=generationPanel.querySelector('[data-run-stage]');stage.textContent='接收结果中…';stage.disabled=true;const main=document.getElementById('recognize');main.textContent='接收结果中…';main.disabled=true;return;}if(running)api.reportProgress({owner:timingOwner,source:'assistant',taskId:timingRecord?.id,phase:activePhase,message:activeProgress,running:true});if(running){q('[data-scope]').textContent=targetLabel();status((activePhase==='revision'?'更新方案 · ':activePhase==='queued'?'排队中 · ':activePhase==='split'?'生成中 · ':activePhase==='generation'?'生成中 · ':'AI理解中 · ')+(activeProgress||'正在连接助手…')+' · 已用时 '+duration(['understanding','revision','queued'].includes(activePhase)?t.totalMs:(t.elapsedMs??0)));const phaseButton=generationPanel.querySelector('[data-run-stage]');if(!generationPanel.hidden&&!phaseButton.hidden){phaseButton.textContent=activePhase==='queued'?'排队中…':activePhase==='split'||activePhase==='generation'?'生成中…':'准备参数…';phaseButton.disabled=true;}const mainButton=document.getElementById('recognize');if(studio.adapter.get()?._generationStages)mainButton.hidden=true;mainButton.textContent=activePhase==='revision'?'更新方案…':activePhase==='queued'?'排队中…':activePhase==='split'?'生成中…':activePhase==='generation'?'生成中…':'AI理解中…';mainButton.disabled=true;}timingLabel.textContent=t.elapsedMs===null?'AI理解'+(t.running?'已用时 ':'耗时 ')+duration(t.understandingMs):'拆分'+(t.running?'已用时 ':'耗时 ')+duration(t.elapsedMs)+(t.understandingMs?' · AI理解 '+duration(t.understandingMs):'')+' · 总计 '+duration(t.totalMs)}
 
  function restorePreparedAnalysis(){const owner=studio.adapter.get(),saved=owner?._assistantPreparedAnalysis;if(!saved||saved===preparedHydrated||busy)return;preparedHydrated=saved;const controls=discussionControls(saved.result);if(!saved.stale&&targetCurrent(owner,saved.before,saved.ids||[])&&(controls.canConfirm||controls.choices.length)){confirmation={owner,before:clone(saved.before),ids:clone(saved.ids||[]),analysisStage:owner._annotationLayerPlan?.analysisStage,plan:clone(saved.result),attachment:clone(saved.attachment||null),provider:saved.provider??provider.value,model:saved.model??model.value,...controls};}}
- const analysisTracker=createAnalysisTaskTracker({get:()=>studio.adapter.get(),deferReceipt:()=>!!window.ShijieLayerOrder?.isActive?.(),revision:()=>taskWatchRevision,save:label=>{changed();return studio.saveCheckpoint(label)},request:(body,progress)=>ShijieSmartSplit.assistant(body,progress),inspect:id=>ShijieSmartSplit.assistantTask(id),progress:(value,owner,taskId)=>{
-  api.reportProgress({owner,taskId,source:'analysis-recovery',phase:value.status==='queued'?'queued':'understanding',message:value.message||'正在接收原分析回复'});
+ const analysisTracker=createAnalysisTaskTracker({reload:window.ShijieSplitReload,timingDetails:reloadTimingDetails,get:()=>studio.adapter.get(),deferReceipt:()=>!!window.ShijieLayerOrder?.isActive?.(),revision:()=>taskWatchRevision,save:(label,owner)=>{const handle=currentReload(owner,'analysis');if(handle&&!owner._assistantPendingTask)handle.details.received=true;changed();return studio.saveCheckpoint(label)},request:(body,progress,handle)=>ShijieSmartSplit.assistant(body,progress,false,{reloadTask:handle}),inspect:id=>ShijieSmartSplit.assistantTask(id),progress:(value,owner,taskId)=>{
+  reportRecoveredProgress(owner,'analysis',taskId,value,value.status==='queued'?'queued':'understanding','正在接收原分析回复');
  }});
  const requestAssistant=(body,progress,marked=false)=>analysisTracker.request(body,progress,marked);let preparedHydrated=null;
  async function resumeAnalysisTask(owner){
@@ -1386,11 +1561,20 @@
   const current=()=>watch===taskWatchRevision&&studio.adapter.get()===owner;
   let message='';
   try{
+   const handle=currentReload(owner,'analysis',taskId);
+   if(handle)reportRecoveredProgress(owner,'analysis',taskId,handle,'understanding','正在接收原分析回复');
    while(current()&&owner._assistantPendingTask?.pendingJobId===taskId){
-    const value=await analysisTracker.resume();
+    let value;
+    try{value=await analysisTracker.resume()}
+    catch(error){
+     if(!handle||error.saveFailed||!owner._assistantPendingTask||error.status&&error.status<500||!isConnectionError(error))throw error;
+     reportRecoveredProgress(owner,'analysis',taskId,{message:'连接中断，正在重新接收原分析回复…'},'understanding','');
+     await new Promise(resolve=>setTimeout(resolve,3000));continue;
+    }
     if(!current()||value.switched||value.deferred)break;
     if(value.done){
      flow.reset(true);preparedHydrated=null;
+     if(handle)await window.ShijieSplitReload.finish(handle);
      message=value.accepted&&owner._assistantPreparedAnalysis?.stale?'已保留修改前的分析回复，未绑定当前标注。':value.message;
      break;
     }
@@ -1404,7 +1588,7 @@
   }
  }
  async function retainPending(value){try{const record=await window.ShijieCandidateStore?.retain({kind:'scene',candidate:value.candidate,before:value.owner,base:value.before,autoSave:false,completeSplit:value.kind==='split'&&!value.layerSplit&&!value.incomplete});if(record){value.savedCandidateId=record.id;if(timingRecord)timingRecord.generatedOwner=value.owner}}catch(e){notice.textContent='候选已生成但保存失败：'+e.message+'；请点击保存工程重试';status(notice.textContent)}}
- const flow=createFlow({onAnalysisCheckpoint:()=>studio.saveCheckpoint('记录分析回复与方案'),onCheckpoint:async()=>{try{await studio.saveCheckpoint('AI任务完成')}catch(e){notice.textContent='结果仍在页面，但保存失败：'+e.message+'；请重试保存';status(notice.textContent)}},onHistory:(state,owner)=>{owner._assistantChat=state;changed()},get:()=>studio.adapter.get(),ids:selected,attachment:()=>attachment,request:body=>requestAssistant(body,(_,message,text,_partial,meta)=>{activePhase=meta?.status==='queued'?'queued':body.revisePlan?'revision':'understanding';activeProgress=body.revisePlan?'正在更新已有方案…':message||activeProgress;notice.textContent=activeProgress;renderTiming();if(text){streamingText=text;render()}}),onName:(name,before,isCurrent)=>applySemanticTitle({get:()=>studio.adapter.get(),commit:(fn,label)=>studio.adapter.commit(fn,label)},before,name,isCurrent),onReply:(result,meta)=>{streamingText='';const controls=discussionControls(result);confirmation=result?.action==='discuss'&&!meta?.stale&&(controls.canConfirm||controls.choices.length)?{owner:studio.adapter.get(),before:clone(meta.before),ids:meta.ids.slice(),analysisStage:studio.adapter.get()?._annotationLayerPlan?.analysisStage,plan:clone(result),attachment:clone(meta.attachment||null),provider:provider.value,model:model.value,...controls}:null;if(pendingFirstStage){if(confirmation&&!meta?.stale&&confirmation.owner?._projectId===pendingFirstStage.projectId)stageSelect.value=pendingFirstStage.stage;pendingFirstStage=null;}notice.textContent=meta?.stale?'已保留基于修改前标注的讨论回复；请重新分析当前标注后再确认生成。':controls.choices.length?'点击选择想细化的方案，也可以直接补充要求。':controls.canConfirm?'方案已准备，可确认生成或继续补充要求。':'助手已回复，可继续交流。';render()},execute:executePlan=async(plan,doc,ids,messages,isCurrent,attachment,continueStage=false,wholePlan=false)=>{
+ const flow=createFlow({onAnalysisCheckpoint:()=>studio.saveCheckpoint('记录分析回复与方案'),onCheckpoint:async()=>{try{await studio.saveCheckpoint('AI任务完成')}catch(e){notice.textContent='结果仍在页面，但保存失败：'+e.message+'；请重试保存';status(notice.textContent)}},onHistory:(state,owner)=>{owner._assistantChat=state;changed()},get:()=>studio.adapter.get(),ids:selected,attachment:()=>attachment,request:body=>requestAssistant(body,(_,message,text,_partial,meta)=>{activePhase=meta?.status==='queued'?'queued':body.revisePlan?'revision':'understanding';activeProgress=body.revisePlan?'正在更新已有方案…':message||activeProgress;notice.textContent=activeProgress;renderTiming();if(text){streamingText=text;render()}}),onName:(name,before,isCurrent)=>applySemanticTitle({get:()=>studio.adapter.get(),commit:(fn,label)=>studio.adapter.commit(fn,label)},before,name,isCurrent),onReply:(result,meta)=>{streamingText='';const controls=discussionControls(result);confirmation=result?.action==='discuss'&&!meta?.stale&&(controls.canConfirm||controls.choices.length)?{owner:studio.adapter.get(),before:clone(meta.before),ids:meta.ids.slice(),analysisStage:studio.adapter.get()?._annotationLayerPlan?.analysisStage,plan:clone(result),attachment:clone(meta.attachment||null),provider:provider.value,model:model.value,...controls}:null;if(pendingFirstStage){if(confirmation&&!meta?.stale&&confirmation.owner?._projectId===pendingFirstStage.projectId)stageSelect.value=pendingFirstStage.stage;pendingFirstStage=null;}notice.textContent=meta?.stale?'已保留基于修改前标注的讨论回复；请重新分析当前标注后再确认生成。':controls.choices.length?'点击选择想细化的方案，也可以直接补充要求。':controls.canConfirm?(result.planIssues?.length?'方案只完成了一部分，仍有标注待补分析。':'方案已准备，可确认生成或继续补充要求。'):'助手已回复，可继续交流。';render()},execute:executePlan=async(plan,doc,ids,messages,isCurrent,attachment,continueStage=false,wholePlan=false,freshMarked=false)=>{
  // Freeze before any rendering, async source preparation, or stage switch can change the control.
  const requestedImageBatch=batchChoice.freeze(stageSelectionKey(doc));
   if(studio.adapter.get()&&!plan.markedScope){delete studio.adapter.get()._assistantPreparedAnalysis;preparedHydrated=null;}
@@ -1420,7 +1604,7 @@
    if(plan.action==='split'&&window.ShijieOriginalAnnotations?.verifiedPayload&&ShijieOriginalAnnotations.payload(studio.adapter.get(),ids)){const live=studio.adapter.get(),scopeId=ShijieOriginalAnnotations.scopeNode(live,ids)?.id||null,order=annotationOrderFor(live,scopeId);if(order){doc=clone(doc);doc._annotationOrders=clone(live._annotationOrders)}}
    if(!isCurrent())throw Error('操作已停止或工程已改变');
    timing.split();activePhase='split';activeProgress=plan.seedPlan?'正在复用已有底稿…':plan.markedScope&&plan.layers?.length?'按已有方案拆分'+({image:'图片',text:'文字',vector:'矢量'}[generationKind(plan.layers[0])])+'…':'准备生成参数…';renderTiming();
-   const base=clone(doc),phased=plan.action==='split',oldSchedule=plan.markedScope?Object.values(base._markedGenerationStages||{}).find(s=>stageCurrent(base,s)&&annotationEqual(s.plan.markedScope,plan.markedScope)&&equal(s.plan.layers,plan.layers)):base._generationStages,previous=stageCurrent(base,oldSchedule)&&equal(oldSchedule.plan.layers,plan.layers)&&(oldSchedule.scope.node?.id||null)===(plan.reference==='selection'&&ids.length===1?ids[0]:null)?oldSchedule:null;
+   const base=clone(doc),phased=plan.action==='split',oldSchedule=plan.markedScope?Object.values(base._markedGenerationStages||{}).find(s=>stageCurrent(base,s)&&annotationEqual(s.plan.markedScope,plan.markedScope)&&equal(s.plan.layers,plan.layers)):base._generationStages,previous=!freshMarked&&stageCurrent(base,oldSchedule)&&equal(oldSchedule.plan.layers,plan.layers)&&(oldSchedule.scope.node?.id||null)===(plan.reference==='selection'&&ids.length===1?ids[0]:null)?oldSchedule:null;
    if(phased&&continueStage&&!previous)throw Error('原图、标注或分层方案已改变，请重新分析生成安排；已有结果保留。');
    let scope=phased&&previous?clone(previous.scope):phased&&!plan.markedScope&&base._annotationLayerPlan?.previousScope?clone(base._annotationLayerPlan.previousScope):await verifiedSplitSource(base,plan.action==='outpaint'?[...studio.ids]:ids,plan);if(plan.markedScope){scope.annotations=clone(plan.markedScope)}else if(plan.directColor&&scope.annotations){scope.annotations=singleMarkedAnnotations(scope.annotations,plan.directColor)}if(!isCurrent()||!targetCurrent(studio.adapter.get(),base,ids,plan.markedScope)||plan.action==='outpaint'&&!equal(studio.adapter.get()?.nodes.find(n=>n.id===scope.node.id),scope.node))throw Error('工程或所选背景内容或尺寸已改变，未提交生成；请重新发送要求');
    const submission=await backgroundSubmission(plan,scope,base);scope=submission.scope;const wireLayers=submission.layers;
@@ -1446,6 +1630,7 @@
     }
     studio.sync(false);
    },save:async complete=>{
+    if(reloadHandle)await window.ShijieSplitReload.snapshot(reloadHandle,studio.adapter.get());
     if(!complete&&backedUpPartial(phaseSnapshot,savedJobId,!!window.SHIJIE?.sharedCodex)){
      deferredLayers=true;
      return;
@@ -1453,13 +1638,19 @@
     await studio.saveCheckpoint(complete?'生成结果回传完成':'生成一层完成');
     deferredLayers=false;
    },completed:()=>{studio.setInitial(studio.adapter.get(),{generatedResults:true})}},taskState);
-   let result,vectorWarnings=[],deliveredCount=0,submittedJobId=null,savedJobId=null,deferredLayers=false;
+   let result,reloadHandle=null,vectorWarnings=[],deliveredCount=0,submittedJobId=null,savedJobId=null,deferredLayers=false;
    try{
     if(!isCurrent())throw new DOMException('操作已停止或工程已改变，未提交生成。','AbortError');
+    if(schedule&&window.ShijieSplitReload){
+     if(pendingGeneratedSave)await saveDeliveredGeneration(pendingGeneratedSave.owner);
+     reloadHandle=await window.ShijieSplitReload.begin(studio.adapter.get(),'generation',{stageId:schedule.id,priorIds:schedule.completed.map(n=>n.id),...reloadTimingDetails()});
+     if(!isCurrent()||!stageCurrent(studio.adapter.get(),schedule))throw new DOMException('工程或标注已改变，未提交任务','AbortError');
+    }
     result=await ShijieSmartSplit.assistantSplit({image:scope.image,width:scope.width,height:scope.height,title:plan.name||base.title||'指定拆层',layers:wireLayers,projectId:base._projectId,...(schedule?{stage:selectedStage,imageLimit:imageBatchRequestLimit(schedule,plan.markedScope?'0':requestedImageBatch),completed:clone(schedule.completed),...(selectedStage==='image'&&regenerationImageIndices(schedule)?.length?{imageIndices:regenerationImageIndices(schedule)}:{}),...(schedule.previousPlan?{previousPlan:clone(schedule.previousPlan)}:{})}:{}),...(['background','outpaint'].includes(plan.action)?{backgroundOnly:true,...(plan.action==='outpaint'?{outpaint:true}:{})}:{}),...(scope.annotations?{annotations:clone(scope.annotations)}:{})},async(value,message,_text,partial,meta)=>{
+     if(reloadHandle)window.ShijieSplitReload.progress(reloadHandle,value,message);
      activePhase=meta?.status==='completed'?'delivery':meta?.status==='queued'?'queued':'split';if(activePhase==='delivery'){activeProgress='正在接收结果…';notice.textContent=activeProgress;renderTiming()}if(schedule&&meta?.jobId&&studio.adapter.get()?._projectId===schedule.projectId){schedule.pendingJobId=meta.jobId;delete schedule.terminalStatus;schedule.pendingStatus=meta.status;storeGenerationStage(studio.adapter.get(),schedule);if(submittedJobId!==meta.jobId){submittedJobId=meta.jobId;changed();const saved=await studio.saveCheckpoint('记录已提交任务，刷新只取回不重发');if(saved?.persistedVersion)savedJobId=meta.jobId}}activeProgress=activePhase==='delivery'?'正在接收结果…':plan.seedPlan?'正在复用已有底稿…':message;notice.textContent=activeProgress;renderTiming();
      if(partial?.nodes?.length){if(studio.adapter.get()?._projectId===base._projectId){await receive(partial);notice.textContent=plan.seedPlan?'正在复用已有底稿，已补上 '+generationNewDeliveryCount(taskState)+' 处。':taskState.regeneration?'本批已新放置 '+generationNewDeliveryCount(taskState)+' 层图片，旧版本保留；未成功位置仍显示旧图。':selectedStage==='image'&&partial._generationStage?.reuseStats?.positions>0?'本批生图'+(partial._generationStage.imageRequests||0)+'款，已放置'+partial._generationStage.reuseStats.placed+'/'+partial._generationStage.reuseStats.positions+'处；同款自动复制。':'已完成 '+taskState.seen.size+'/'+plan.layers.length+' 层，已加入画布；可以继续编辑。';}else notice.textContent='已完成 '+partial.nodes.length+'/'+plan.layers.length+' 层，已保留在原批次记录。';}
-    });
+    },{reloadTask:reloadHandle});
     if((!result?.nodes?.length&&!result?.recognition?.vectorReviewWarnings?.length)||result.nodes.length>plan.layers.length||result.nodes.some((n,at)=>{const i=n._generationPlanIndex??at;return !plan.layers[i]||(n.type!==(plan.layers[i].layerType||'image')&&!(plan.layers[i].reuseOf!=null&&n.type==='path'&&['path','rect','ellipse'].includes(plan.layers[i].layerType)))||n.name!==plan.layers[i].name||(n.type==='image'&&!n.src)||n.provenance==='source-crop-fallback'}))throw Error('拆层结果与指定清单不符，已有结果已保留');
     if(studio.adapter.get()?._projectId===base._projectId)receiveBackgroundFiles(result,studio.adapter.get());
     vectorWarnings=result.recognition?.vectorReviewWarnings||[];
@@ -1478,8 +1669,13 @@
     if(deferredLayers&&studio.adapter.get()?._projectId===base._projectId){
      try{await studio.saveCheckpoint('保留本批已回传图层')}catch(saveError){error.message+='；部分图层状态更新失败：'+saveError.message}
     }
-    if(error.deliveryPending||error.submissionUnknown){if(schedule&&studio.adapter.get()?._projectId===schedule.projectId){schedule.blocked=true;schedule.pendingJobId=error.jobId||result?._assistantJobId||phaseSnapshot?._assistantJobId||null;storeGenerationStage(studio.adapter.get(),schedule)}throw error;}
-    if(schedule&&studio.adapter.get()?._projectId===schedule.projectId){schedule.error=String(error.message||'阶段未完成');storeGenerationStage(studio.adapter.get(),schedule)}
+    if(error.deliveryPending||error.submissionUnknown||error.reloadPending||reloadHandle?.jobId&&isConnectionError(error)&&!generationJobTerminal(schedule?.pendingStatus)){if(reloadHandle&&error.submissionUnknown)reloadHandle.details.submissionUnknown=true;if(schedule&&studio.adapter.get()?._projectId===schedule.projectId){schedule.blocked=true;schedule.pendingJobId=error.jobId||reloadHandle?.jobId||result?._assistantJobId||phaseSnapshot?._assistantJobId||null;storeGenerationStage(studio.adapter.get(),schedule);if(reloadHandle)await window.ShijieSplitReload.snapshot(reloadHandle,studio.adapter.get())}throw error;}
+    if(schedule&&studio.adapter.get()?._projectId===schedule.projectId){
+     schedule.error=String(error.message||'阶段未完成');
+     if(reloadHandle){schedule.pendingJobId=null;schedule.blocked=false;delete schedule.pendingStatus}
+     storeGenerationStage(studio.adapter.get(),schedule);
+    }
+    if(reloadHandle)await window.ShijieSplitReload.finish(reloadHandle);
     const delivered=generationNewDeliveryCount(taskState);if(delivered)flow.recordOutcome('任务未全部完成；本轮已新加入 '+delivered+' 层，其余已生成素材可在原工程继续接收');
     if(delivered)throw Error(generationFailureMessage(error.message,delivered));throw error;
    }
@@ -1488,6 +1684,10 @@
    if(schedule){notice.textContent=plan.markedScope?(plan.seedPlan?'复用已有底稿，已补上 '+deliveredCount+' 处':'本次新增 '+deliveredCount+' 层')+(vectorWarnings.length?'，'+vectorWarnings.length+' 项仍待处理。':'。'):taskState.regeneration?(deliveredCount?'本批已新放置'+deliveredCount+'层图片':'本批未生成新图片，旧图保留')+'；'+(regenerationImageIndices(schedule)?.length?'本批仍有'+regenerationImageIndices(schedule).length+'个位置未完成，可重试':'本批处理已结束')+(schedule._imageRegeneration.remainingGroups?.length?'；还待重新生成'+regenerationResourcesLeft(schedule)+'款，请选择下一批':''):(vectorWarnings.length?'本轮未全部完成 · ':'阶段完成 · ')+generationSummary(plan.layers,schedule.completed,schedule.reviewWarnings||[]).text+(uncovered.length?'；标注 '+uncovered.map(n=>String(n).padStart(2,'0')).join('、')+' 仍待准备。':'；结果已加入画布。');status(notice.textContent);}
    const owner=studio.adapter.get();
    if(deliveredCount&&owner?._projectId===base._projectId&&timingRecord)timingRecord.generatedOwner=owner;
+   if(reloadHandle&&owner?._projectId===base._projectId){
+    if(deliveredCount&&timingRecord)pendingGeneratedSave={owner,schedule,handle:reloadHandle};
+    else await window.ShijieSplitReload.finish(reloadHandle);
+   }
    return;
   }
   if(plan.action==='correct'){
@@ -1607,6 +1807,13 @@
  q('[data-stop]').onclick=async()=>{
   const stopButton=q('[data-stop]');
   if(stopButton.disabled)return;
+  const waitingOwner=studio.adapter.get(),unconfirmed=unconfirmedReload(waitingOwner);
+  if(!busy&&unconfirmed){
+   const records=unconfirmed.kind==='analysis'?[waitingOwner._assistantPendingTask]:generationStates(waitingOwner).filter(s=>s.id===unconfirmed.details.stageId);
+   for(const record of records)if(record){record.blocked=false;if(record===waitingOwner._assistantPendingTask)delete waitingOwner._assistantPendingTask}
+   await window.ShijieSplitReload.finish(unconfirmed);changed();
+   notice.textContent='已结束本页等待。未收到后台任务编号，无法确认服务端是否已开始处理。';render();status(notice.textContent);return;
+  }
   if(markedOperation)markedOperation.stopping=true;
   if(singleTask?.running){singleTask.stopping=true;singleTask.progress='正在停止…';paintCurrent()}
   flow.invalidate();stopButton.disabled=true;stopButton.textContent='正在停止…';notice.textContent='正在停止…';status(notice.textContent);
@@ -1817,7 +2024,7 @@
      const annotations=selectedMarks(marks,[...new Set(batch.rows.map(e=>e.u))]);
      const plan={action:'split',directMarked:true,markedScope:annotations,name:owner.title||'圈选对象',reference:scoped?'selection':'original',targetIds:scoped?[scoped.id]:[],layers:batch.layers,...(batch.seedPlan?{seedPlan:batch.seedPlan}:{})};
      stageSelect.value=kind;activePhase='split';activeProgress=batch.seedPlan?'正在复用已有底稿…':'按圈选位置生成…';notice.textContent=activeProgress;
-     checkStopped();await executePlan(plan,owner,scopeIds,[],()=>!stopped()&&selectionCurrent());checkStopped();
+     checkStopped();await executePlan(plan,owner,scopeIds,[],()=>!stopped()&&selectionCurrent(),undefined,false,false,true);checkStopped();
     }
    }
    if(suffix)notice.textContent+=' '+suffix;
@@ -1870,12 +2077,13 @@
   catch(error){task.error=task.stopping?'已停止，已有结果保留。':error.message;status(task.error);throw error}
   finally{clearInterval(clock);task.running=false;if(studio.adapter.get()?._projectId===owner._projectId)paintCurrent()}
  };
- api.refreshTarget=()=>{syncAnnotationAnalysis();const scope=q('[data-scope]');scope.textContent=targetLabel();scope.title=scope.textContent;paintCurrent();if(generationPanel.hidden&&window.ShijieOriginalAnnotations?.currentAction?.())generationPanel.hidden=false};api.openGenerationStages=()=>{showArrangement();render();if(generationPanel.hidden)status('请先标注或准备分层方案');else{generationPanel.scrollIntoView({block:'nearest'});(stageRun.hidden||stageRun.disabled?markControls.querySelector('button:not([hidden]):not(:disabled)'):stageRun)?.focus()}};api.isBusy=()=>busy||preparingRequest;api.stop=()=>q('[data-stop]').onclick();api.sendAnnotations=async(owner,scopeIds=selected(),options={})=>{
+ api.refreshTarget=()=>{syncAnnotationAnalysis();const scope=q('[data-scope]');scope.textContent=targetLabel();scope.title=scope.textContent;paintCurrent();if(generationPanel.hidden&&window.ShijieOriginalAnnotations?.currentAction?.())generationPanel.hidden=false};api.openGenerationStages=()=>{showArrangement();render();if(generationPanel.hidden)status('请先标注或准备分层方案');else{generationPanel.scrollIntoView({block:'nearest'});(stageRun.hidden||stageRun.disabled?markControls.querySelector('button:not([hidden]):not(:disabled)'):stageRun)?.focus()}};api.isBusy=()=>busy||preparingRequest||resumingTask;api.stop=()=>q('[data-stop]').onclick();api.sendAnnotations=async(owner,scopeIds=selected(),options={})=>{
  if(busy||studio.isBusy())throw Error('请等待当前AI任务结束');if(!await canStart(owner))return;
  if(studio.adapter.get()!==owner)throw Error('工程已切换，请重新提交');
  if(!window.ShijieOriginalAnnotations||!await ShijieOriginalAnnotations.verifiedPayload(owner,scopeIds))throw Error('请先完成原画标注');
  if(busy||studio.isBusy()||studio.adapter.get()!==owner)throw Error('任务或工程状态已改变，请重新提交');
  const marks=ShijieOriginalAnnotations.payload(owner,scopeIds),scoped=ShijieOriginalAnnotations.scopeNode(owner,scopeIds),kind=options.preferredStage;
+ await prepareAnnotationOrder(owner,scopeIds,message=>{notice.textContent=message;status(message)},()=>studio.adapter.get()===owner);
  selectAnnotationScope(owner,scoped?.id||null);if(['vector','text','image'].includes(kind)){stageOwnerKey=stageSelectionKey(owner);stageSelect.value=kind;}
  if(!options.keepAnnotationPanel||innerWidth>960)opened(true);
  if(options.startGeneration&&kind){const units=categorySelection(owner,scopeIds,marks,kind);if(units)return runMarkedSelection(owner,scopeIds,marks,units,{category:kind})}
@@ -1903,4 +2111,5 @@
  }
  stageSelect.value=kind;stageUI();await runPreparedGeneration(false);
 };api.flow=flow;api.refreshModels=models;render();
+ Promise.resolve(studio.ready).then(()=>{if(bindReload(studio.adapter.get()))render()}).catch(error=>status('原任务接回失败：'+error.message));
 })();
