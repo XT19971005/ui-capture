@@ -286,7 +286,41 @@ export async function compactPsdImages(scene){
  }
  return s;
 }
-export async function psd(s){
+export async function prepareSolidExportPixels(doc){
+ const corrected=new Map();
+ let modified=false;
+ for(const layer of doc.nodes){
+  if(layer.type!=='image'||!layer.src||layer.locked&&layer.name==='导入原图'||(layer.opacity??1)!==1)continue;
+  const description=[layer.name,layer.extractionBrief,layer.instruction].filter(Boolean).join(' ');
+  if(/半透明|玻璃|薄纱|烟雾|雾气|光晕|火焰|流焰|光效|阴影|透明度渐变/.test(description))continue;
+  if(!/人物|角色|身体|头部|头发|胡须|手臂|胳膊|衣袍|下摆|披风|元宝|铜钱|挂饰|老虎|虎身|皮革|金属|底板|盔甲|木质|石质|陶瓷|塑料|帽子|靴子/.test(description))continue;
+  const source=layer.src;
+  if(corrected.has(source)){layer.src=corrected.get(source);continue}
+  const image=await loadImage(source),canvas=document.createElement('canvas');
+  canvas.width=image.naturalWidth||image.width;canvas.height=image.naturalHeight||image.height;
+  const ctx=canvas.getContext('2d',{willReadFrequently:true});
+  ctx.drawImage(image,0,0);
+  const pixels=ctx.getImageData(0,0,canvas.width,canvas.height),data=pixels.data,stride=canvas.width*4;
+  let changed=false;
+  for(let y=1;y<canvas.height-1;y++)for(let x=1;x<canvas.width-1;x++){
+   const i=y*stride+x*4+3;
+   if(data[i]<245||data[i]===255)continue;
+   if(data[i-4]>=240&&data[i+4]>=240&&data[i-stride]>=240&&data[i+stride]>=240&&
+      data[i-stride-4]>=240&&data[i-stride+4]>=240&&data[i+stride-4]>=240&&data[i+stride+4]>=240){
+    data[i]=255;changed=true;
+   }
+  }
+  if(changed){modified=true;ctx.putImageData(pixels,0,0);layer.src=canvas.toDataURL('image/png')}
+  corrected.set(source,layer.src);
+  releaseDecodedImage(image);canvas.width=canvas.height=1;
+ }
+ return modified;
+}
+export async function psd(s,{preparedPixels=false}={}){
+ if(!preparedPixels){
+  s={...s,nodes:s.nodes.map(n=>({...n}))};
+  await prepareSolidExportPixels(s);
+ }
  // The layout raster is only a preview. Embedded masters retain source pixels
  // and the original uncropped frame, independently of the displayed size.
  const masters=new Map((s.nodes||[]).filter(n=>n.type==='image').map(n=>[n.id,{src:n.src,x:n.x,y:n.y,width:n.width,height:n.height}])),linkedFiles=[],linkedBySource=new Map();

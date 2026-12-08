@@ -186,7 +186,7 @@ def generate(body,home,cancelled,progress,on_scene=None,download_dir=None):
   with progress_lock:report(value,message)
  pool=None;futures={}
  started=time.monotonic()
- from generation_stages import token as plan_token,kind as phase_kind,groups as phase_groups
+ from generation_stages import token as plan_token,kind as phase_kind
  stamp=plan_token(body)
  body=validate(body)
  image_indices=set(body['imageIndices']) if 'imageIndices' in body else None
@@ -219,7 +219,7 @@ def generate(body,home,cancelled,progress,on_scene=None,download_dir=None):
    node['_objectLocation']={'box':copy.deepcopy(layer['box']),'sourceHash':source_hash,'width':body['width'],'height':body['height']}
   node['_generationPlanIndex']=index;node['_generationPlanToken']=stamp;by_index[index]=node;nodes[:]=[by_index[i] for i in sorted(by_index)]
  def partial_scene():
-  scene={'format':'shijie-scene','version':2,'title':body['title'],'width':body['width'],'height':body['height'],'source':body['image'],'originalSource':body['image'],'comparisonSource':body['image'],'background':None,'nodes':copy.deepcopy(nodes),'groups':phase_groups(body['layers'],nodes),'edges':[],'_partial':True,'_generationStage':{'token':stamp,'imageRequests':image_requests,'reuseStats':reuse_statistics(image_groups,nodes)},'recognition':{'extractionStatus':'INCOMPLETE','reviewStatus':'NOT_REVIEWED','assistantDirected':True,'requestedLayers':copy.deepcopy(body['layers']),'vectorReviewWarnings':copy.deepcopy(vector_warnings),'pendingLayers':copy.deepcopy([layer for i,layer in enumerate(body['layers']) if i not in by_index]),'timing':{'completedAt':datetime.now(timezone.utc).isoformat(),'elapsedMs':round((time.monotonic()-started)*1000)}}}
+  scene={'format':'shijie-scene','version':2,'title':body['title'],'width':body['width'],'height':body['height'],'source':body['image'],'originalSource':body['image'],'comparisonSource':body['image'],'background':None,'nodes':copy.deepcopy(nodes),'groups':[],'edges':[],'_partial':True,'_generationStage':{'token':stamp,'imageRequests':image_requests,'reuseStats':reuse_statistics(image_groups,nodes)},'recognition':{'extractionStatus':'INCOMPLETE','reviewStatus':'NOT_REVIEWED','assistantDirected':True,'requestedLayers':copy.deepcopy(body['layers']),'vectorReviewWarnings':copy.deepcopy(vector_warnings),'pendingLayers':copy.deepcopy([layer for i,layer in enumerate(body['layers']) if i not in by_index]),'timing':{'completedAt':datetime.now(timezone.utc).isoformat(),'elapsedMs':round((time.monotonic()-started)*1000)}}}
   attach_downloads(scene)
   return scene
  def attach_downloads(scene):
@@ -465,7 +465,7 @@ def generate(body,home,cancelled,progress,on_scene=None,download_dir=None):
   if pool:
    stop.set();pool.shutdown(wait=True,cancel_futures=True)
  if original_cancelled():raise InterruptedError('已停止指定拆层')
- result={'format':'shijie-scene','version':2,'title':body['title'],'width':body['width'],'height':body['height'],'source':body['image'],'originalSource':body['image'],'comparisonSource':body['image'],'background':None,'nodes':nodes,'groups':phase_groups(body['layers'],nodes),'edges':[],'recognition':{'extractionStatus':'COMPLETED','reviewStatus':'NOT_REVIEWED','assistantDirected':True,'requestedLayers':body['layers']}}
+ result={'format':'shijie-scene','version':2,'title':body['title'],'width':body['width'],'height':body['height'],'source':body['image'],'originalSource':body['image'],'comparisonSource':body['image'],'background':None,'nodes':nodes,'groups':[],'edges':[],'recognition':{'extractionStatus':'COMPLETED','reviewStatus':'NOT_REVIEWED','assistantDirected':True,'requestedLayers':body['layers']}}
  if vector_warnings:result['recognition'].update(vectorReviewWarnings=vector_warnings,reviewStatus='NEEDS_REVIEW')
  attach_downloads(result)
  if len(nodes)<len(body['layers']):
