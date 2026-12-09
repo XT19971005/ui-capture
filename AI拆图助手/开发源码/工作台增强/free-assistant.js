@@ -509,8 +509,17 @@
   const cached=annotationOrderFor(owner,scopeId);if(cached)return cached;
   const signature=A.signature(marks,scopeId),manifest=A.manifest(marks);if(!manifest.length)return null;
   let record;if(manifest.length===1)record=A.parseReply({relations:[],uncertain:[]},marks);else{
-   onProgress('正在确定标注对象的前后遮挡关系…');const body=context(clone(owner),scopeIds,[{role:'user',content:'本次只记录现有标注对象的前后遮挡关系，不分类、不生成、不修改图片或图层。返回action=discuss，layers=[]，nextStep=none，choices=[]。reply必须只包含JSON字符串：{"relations":[{"above":上层原编号,"below":下层原编号}],"uncertain":[无法确定前后的对象原编号]}。按原图实际遮挡确定前后，不按编号、生成顺序或图片文字矢量类型排序。不相交对象无需强加关系；重叠但无法确认时写uncertain，不编造。使用随请求提供的sourceAnnotations清单及原标注编号，不重编号。逐一检查新旧标注之间相交的轮廓，特别是座椅与乘坐者、身体与肢体，以及文字与底板。'}],env.provider,env.model);body.annotations=clone(marks);delete body.layerPlan;
-   const result=await (env.request||ShijieSmartSplit.assistant)(body,(_v,message)=>onProgress(message||'正在确定前后遮挡关系…'));if(result.action!=='discuss'||result.layers?.length)throw Error('层级分析未返回独立遮挡关系，尚未开始生成');record=A.parseReply(result.reply,marks);
+   onProgress('正在确定标注对象的前后遮挡关系…');const body=context(clone(owner),scopeIds,[{role:'user',content:'本次只记录现有标注对象的前后遮挡关系，不分类、不生成、不修改图片或图层。返回action=discuss，layers=[]，nextStep=none，choices=[]。reply必须只包含JSON字符串：{"relations":[{"above":上层原编号,"below":下层原编号}],"uncertain":[无法确定前后的对象原编号]}。按原图实际遮挡确定前后，不按编号、生成顺序或图片文字矢量类型排序。不相交对象无需强加关系；重叠但无法确认时写uncertain，不编造。使用随请求提供的sourceAnnotations清单及原标注编号，不重编号。逐一检查新旧标注之间相交的轮廓，特别是座椅与乘坐者、身体与肢体，以及文字与底板。'+(scopeId?'当前参考为已验证的单层，reference=selection，targetIds必须为'+JSON.stringify([scopeId])+'。':'reference=original，targetIds为空数组。')}],env.provider,env.model,{chatMark:null});body.annotations=clone(marks);delete body.layerPlan;
+   let result;
+   try{result=await (env.request||ShijieSmartSplit.assistant)(body,(_v,message)=>onProgress(message||'正在确定前后遮挡关系…'))}
+   catch(error){
+    if(!scopeId||error.message!=='助手所选参考图片不可用')throw error;
+    // The ordering reply can omit the selected ID. Its failure says nothing about the verified layer bitmap.
+    // Leave the order unresolved; actual split analysis validates the bound source independently.
+    record=A.parseReply({relations:[],uncertain:manifest.map(item=>item.number)},marks);
+    onProgress('遮挡顺序待校对，继续分析当前图层的标注…');
+   }
+   if(!record){if(result.action!=='discuss'||result.layers?.length)throw Error('层级分析未返回独立遮挡关系，尚未开始生成');record=A.parseReply(result.reply,marks)}
   }
   const live=env.get(),current=ShijieOriginalAnnotations.payload(live,scopeIds);if(!isCurrent()||live!==owner||A.signature(current,scopeId)!==signature)throw Error('原图或标注已改变，层级结果未应用；未开始生成');
   // Unresolved overlapping pairs remain explicit warnings rather than invented type order.
@@ -1248,25 +1257,41 @@
  analyzeAnnotations.type='button';analyzeAnnotations.dataset.analyzeAnnotations='';analyzeAnnotations.disabled=true;
  analyzeAnnotations.textContent='分析并生成';analyzeAnnotations.title='一次为当前原图或图层的全部标注准备拆分方案';
  document.querySelector('#original-annotations .original-auto-actions')?.append(analyzeAnnotations);
- let analyzingMarks=false;
+ const markFeedback=document.createElement('p');markFeedback.hidden=true;markFeedback.setAttribute('role','status');
+ document.querySelector('#original-annotations')?.append(markFeedback);
+ let feedbackScope=null;
+ function showMarkFeedback(text){markFeedback.textContent=text;syncMarkFeedback(window.ShijieOriginalAnnotations?.analysisContext?.())}
+ function syncMarkFeedback(context){
+  markFeedback.hidden=!markFeedback.textContent||!context||!feedbackScope||feedbackScope.projectId!==context.doc._projectId||feedbackScope.targetId!==context.targetId;
+ }
+ let analyzingMarks=false,markPhase='';
  function syncAnnotationAnalysis(){
   const context=window.ShijieOriginalAnnotations?.analysisContext?.();
+  syncMarkFeedback(context);
   const units=context?markedUnits(context.marks):[];
   const entries=units.length?currentMarkedView(context.doc,context.marks,context.targetId):[];
   const ready=entries.length>0&&entries.every(entry=>entry.l);
   const prior=context?.doc._annotationLayerPlan;
   const canContinue=!ready&&!!(prior?.ready&&!prior.analysisStage&&prior.layers?.length&&
    (prior.targetId||null)===(context?.targetId||null)&&annotationEqual(prior.annotations,context?.marks));
-  analyzeAnnotations.disabled=!units.length||analyzingMarks||context?.blocked||busy||studio.isBusy();
+  const reason=!context?'正在切换图层，请稍后再试。':analyzingMarks?'正在处理本次标注。':busy||studio.isBusy()?'已有任务正在执行，请等任务结束后再分析。':context.blocked?'请先结束当前标注操作。':!units.length?'请先在当前图层画出要分析的范围。':'';
+  analyzeAnnotations.disabled=analyzingMarks;
+  analyzeAnnotations.setAttribute('aria-disabled',String(!!reason));
+  analyzeAnnotations.dataset.blockReason=reason;
   analyzeAnnotations.dataset.continue=String(canContinue);
-  analyzeAnnotations.textContent='分析并生成';
-  analyzeAnnotations.title=canContinue?'仅补充尚缺的图层参数':'分析全部标注，方案齐全后直接生成';
+  analyzeAnnotations.textContent=analyzingMarks?(markPhase||'正在分析…'):busy||studio.isBusy()?'任务进行中…':'分析并生成';
+  analyzeAnnotations.title=reason||(canContinue?'仅补充尚缺的图层参数':'分析全部标注，方案齐全后直接生成');
  }
  analyzeAnnotations.onclick=async()=>{
   const context=window.ShijieOriginalAnnotations?.analysisContext?.();
-  if(!context||analyzeAnnotations.disabled)return;
+  syncAnnotationAnalysis();
+  if(analyzeAnnotations.dataset.blockReason){
+   const reason=analyzeAnnotations.dataset.blockReason;
+   if(context){feedbackScope={projectId:context.doc._projectId,targetId:context.targetId};showMarkFeedback(reason)}
+   status(reason);return
+  }
   const compactContinue=analyzeAnnotations.dataset.continue==='true';
-  analyzingMarks=true;syncAnnotationAnalysis();
+  analyzingMarks=true;feedbackScope={projectId:context.doc._projectId,targetId:context.targetId};markPhase='正在分析…';showMarkFeedback('正在分析当前图层的 '+markedUnits(context.marks).length+' 项标注…');syncAnnotationAnalysis();
   try{
    let resume=compactContinue;
    let previous=resume?(context.doc._annotationLayerPlan?.layers?.length||0):0;
@@ -1295,12 +1320,13 @@
     const pending=entries.filter(entry=>!entry.delivery||!live.doc.nodes.some(node=>node.id===entry.delivery.node.id));
     if(!pending.length){notice.textContent='所有标注已有结果。';status(notice.textContent);return}
     const scopeIds=live.targetId?[live.targetId]:[];
-    await prepareAnnotationOrder(live.doc,scopeIds,message=>{notice.textContent=message;status(message)},()=>studio.adapter.get()===live.doc);
+    await prepareAnnotationOrder(live.doc,scopeIds,message=>{showMarkFeedback(message);notice.textContent=message;status(message)},()=>studio.adapter.get()===live.doc);
+    markPhase='正在生成…';showMarkFeedback('正在生成 '+pending.length+' 项标注的结果…');syncAnnotationAnalysis();
     await runMarkedSelection(live.doc,scopeIds,live.marks,[...new Set(pending.map(entry=>entry.u))],{prepare:false});
    }
   }
   catch(error){notice.textContent=error.message;status(notice.textContent)}
-  finally{analyzingMarks=false;syncAnnotationAnalysis()}
+  finally{analyzingMarks=false;markPhase='';showMarkFeedback(notice.textContent);syncAnnotationAnalysis()}
  };
  const markCard=generationPanel.querySelector('[data-current-mark]'),markControls=markCard.querySelector('[data-mark-controls]'),markName=markCard.querySelector('[data-mark-name]'),markResult=markCard.querySelector('[data-mark-result]'),locateMark=markCard.querySelector('[data-locate-mark]'),stopMark=markCard.querySelector('[data-stop-mark]');
  stopMark.onclick=()=>api.stop();
@@ -1373,7 +1399,7 @@
   }catch(error){feedback(error.message);notice.textContent=error.message;status(error.message)}
  };
  const removeSelected=document.createElement('button');
- removeSelected.type='button';removeSelected.className=regenerateMark.className;removeSelected.textContent='移除所选并补全';removeSelected.hidden=true;
+ removeSelected.type='button';removeSelected.dataset.removeSelected='';removeSelected.className=regenerateMark.className;removeSelected.textContent='移除所选并补全';removeSelected.hidden=true;
  removeSelected.title='直接生成补全后的底图并添加为新图层';
  markControls.append(removeSelected);
  removeSelected.onclick=async()=>{
@@ -2349,7 +2375,7 @@
  if(!window.ShijieOriginalAnnotations||!await ShijieOriginalAnnotations.verifiedPayload(owner,scopeIds))throw Error('请先完成原画标注');
  if(busy||studio.isBusy()||studio.adapter.get()!==owner)throw Error('任务或工程状态已改变，请重新提交');
  const marks=ShijieOriginalAnnotations.payload(owner,scopeIds),scoped=ShijieOriginalAnnotations.scopeNode(owner,scopeIds),kind=options.preferredStage;
- await prepareAnnotationOrder(owner,scopeIds,message=>{notice.textContent=message;status(message)},()=>studio.adapter.get()===owner);
+ await prepareAnnotationOrder(owner,scopeIds,message=>{if(analyzingMarks)showMarkFeedback(message);notice.textContent=message;status(message)},()=>studio.adapter.get()===owner);
  selectAnnotationScope(owner,scoped?.id||null);if(['vector','text','image'].includes(kind)){stageOwnerKey=stageSelectionKey(owner);stageSelect.value=kind;}
  if(!options.keepAnnotationPanel||innerWidth>960)opened(true);
  if(options.startGeneration&&kind){const units=categorySelection(owner,scopeIds,marks,kind);if(units)return runMarkedSelection(owner,scopeIds,marks,units,{category:kind})}

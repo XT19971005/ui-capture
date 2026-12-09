@@ -424,3 +424,32 @@ body.split-canvas-layout #original-annotations .mark-inline-options footer butto
 body:has(.app-header.workflow-active) > .workspace{visibility:hidden!important;pointer-events:none!important}
 body:has(.app-header.workflow-active) :is(#original-annotation-badges,#original-annotation-overlay,#original-annotations,.mark-tool-dock,.mark-at-selection,.studio-selection,.studio-marquee,.studio-guide,.studio-menu,#free-assistant,#assistant-toggle,#split-shortcuts,.canvas-task-progress,.split-canvas-tools,[data-action=history]){display:none!important}
 body.interaction-mode :is(#original-annotation-badges,#original-annotation-overlay,#original-annotations,.mark-tool-dock,.canvas-task-progress){display:none!important}
+
+/* Keep the heading readable and align actions within the narrow canvas inspector. */
+#original-annotations > header{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;gap:10px;padding-bottom:8px}
+#original-annotations > header strong{line-height:1.45;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+#original-annotations > header [data-clear]{white-space:nowrap;min-height:28px;margin:0;padding-inline:8px}
+#original-annotations .annotation-object-list{gap:7px}
+#original-annotations .annotation-color-picker{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:10px}
+#original-annotations .original-custom-color{gap:5px;white-space:nowrap;margin:0}
+#original-annotations .original-custom-color input[type=color]{width:34px;margin:0}
+#original-annotations .annotation-object-list [data-add-color]{background:#393344;border-color:#645575}
+#original-annotations .annotation-direct-actions [data-mark-controls]:not(.mark-at-selection){display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:stretch;gap:6px;padding:8px 0 0;border-top:1px solid #413c4b}
+#original-annotations .annotation-direct-actions [data-mark-controls] > :not([hidden]){grid-column:1/-1;min-width:0}
+#original-annotations .annotation-direct-actions [data-mark-controls] > button:not([hidden]){width:100%;margin:0;box-sizing:border-box;min-height:32px;text-align:center}
+#original-annotations .annotation-direct-actions [data-mark-controls]:has([data-direct-marked-image]:not([hidden])) > [data-remove-selected]:not([hidden]),
+#original-annotations .annotation-direct-actions [data-mark-controls]:has([data-remove-selected]:not([hidden])) > [data-direct-marked-image]:not([hidden]){grid-column:auto}
+#original-annotations .annotation-direct-actions [data-remove-selected]{background:#37323f;border:1px solid #605468;color:#f0e8f7}
+
+body.split-canvas-layout .properties:has(#inspector-export:not([hidden])) > .split-dismiss{
+ float:none;position:absolute;top:12px;right:14px;height:30px;padding:0 10px;
+}
+body.split-canvas-layout #inspector-export > .section-title{
+ display:flex;align-items:center;min-height:30px;padding-right:64px;margin-bottom:8px;
+}
+body.split-canvas-layout #inspector-export .image-export-form{
+ grid-template-columns:minmax(0,1fr);gap:10px;
+}
+body.split-canvas-layout #inspector-export .image-export-form :is(select,button){
+ box-sizing:border-box;width:100%;
+}
